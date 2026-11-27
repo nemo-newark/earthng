@@ -2894,6 +2894,8 @@ ROADS.deck.baseline = 2
 ROADS.deck.endReach = 12
 -- m within which a united deck finds where its width changes (a mate starts or stops beside it)
 ROADS.deck.step = .1
+-- the steepest a united deck's top climbs between samples where a mate joins it higher
+ROADS.deck.grade = .06
 function ROADS.parapet(face, at, low, f0, f1, ox, oy, depth)
   local deck, r = ROADS.deck, ROADS.deck.rail
   local top, base, R = deck.parapet, r.base, deck.repeatU
@@ -3818,6 +3820,20 @@ function ROADS.unitedDecks(ctx)
           if hi ~= b then samples[#samples + 1] = hi end
         end
         samples[#samples + 1] = b
+      end
+      -- The slab stands at the higher of the host and the mates beside it (within 1.5 m), so where
+      -- a mate joins higher its top changed with the width: once spread over the 8 m to the next
+      -- sample, in a step it was a kerb of 1.2-1.5 m across the whole deck (I-94/I-43 at West
+      -- Virginia Street). The top climbs to it at `grade` at most: a lower sample is raised
+      -- towards a higher neighbour, never lowered, so no lane sinks under its road.
+      local grade = ROADS.deck.grade
+      for i = 2, #samples do
+        local a, b = samples[i - 1], samples[i]
+        b.z = math.max(b.z, a.z - grade * (b.s - a.s))
+      end
+      for i = #samples - 1, 1, -1 do
+        local a, b = samples[i], samples[i + 1]
+        a.z = math.max(a.z, b.z - grade * (b.s - a.s))
       end
       -- The two bridges of a dual carriageway seldom end at the same place: a metre's difference
       -- and the end sample found no mate beside it, so the deck's outer edge stepped in across the

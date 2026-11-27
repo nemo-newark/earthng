@@ -632,6 +632,18 @@ class GeneratorTests(unittest.TestCase):
             self.assertIsNone(self.surface_at(asphalt, x, 254), x)          # no slab where the mate is not yet
         for x in (61, 139):
             self.assertIsNotNone(self.surface_at(asphalt, x, 244), x)       # the mate's lanes from its first metre
+        # the mate joins 1.4 m higher between two of the host's points (every 20 m): the slab's top
+        # climbs to it, no kerb across the host's lanes
+        def higher(name, x0, x1, y):
+            way = bridge(name, x0, x1, y)
+            way['points'] = line(x0, y, x1, y, 21.4)
+            return way
+        road = self.build([{'roads': [bridge('n', 0, 200, 263), higher('s', 70, 130, 250)]}])[0]
+        asphalt = list(self.triangles(road, 'e2rf_road_major'))
+        tops = [(x / 2, self.surface_at(asphalt, x / 2, 263)) for x in range(60, 300)]
+        self.assertTrue(all(z is not None for _, z in tops))
+        rise = max(abs(b[1] - a[1]) for a, b in zip(tops, tops[1:]))
+        self.assertLess(rise, .5 * .07, tops)                                 # under 7 % on the host's line
 
     def test_a_parapet_leaves_the_mouth_of_a_slip_road_open(self):
         # a link leaving a deck at its own height crosses the deck's parapet line over a few metres
