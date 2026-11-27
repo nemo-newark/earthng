@@ -1493,8 +1493,10 @@ end
 -- TorqueScriptLua.getVar (five a second here: 2651 of them in ten minutes of a test game's log,
 -- research/fast-tiles); 0.39 has only TorqueScriptLua.
 function LIMIT.lodVars()
+  -- (0.40's registry takes the number itself: a string was refused, "expected float, got string",
+  -- five times a second, and the scale never moved)
   local reg = rawget(_G, 'VariableRegistry')
-  if reg and reg.get and reg.set then return reg.get, reg.set end
+  if reg and reg.get and reg.set then return reg.get, function(name, value) return reg.set(name, tonumber(value) or value) end end
   local old = rawget(_G, 'TorqueScriptLua')
   if old and old.getVar and old.setVar then return old.getVar, old.setVar end
 end
