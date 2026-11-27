@@ -103,6 +103,38 @@ local function spawnOne(k)
   return true
 end
 
+-- A command to worker k. False when its vehicle is gone: deleted from outside, e.g. by the game's
+-- own "remove other vehicles" in the pause menu, which takes the hidden workers too (26.11, a
+-- player on the native Linux client). The command then raised an error every frame
+-- (queueLuaCommand on a dead object), which stopped the rest of the world's update, and the
+-- worker's jobs never ended, so their tiles never came. Now the worker is dropped (lose), its
+-- running jobs end in an error (native.lua builds those tiles here) and update spawns another.
+local lose
+local function send(k, command)
+  local w = pool[k]
+  if not w then return false end
+  if pcall(function() w.veh:queueLuaCommand(command) end) then return true end
+  lose(k)
+  return false
+end
+
+lose = function(k)
+  local w = pool[k]
+  if not w then return end
+  pool[k], byId[w.id] = nil, nil
+  stats.lost = (stats.lost or 0) + 1
+  for id, job in pairs(jobs) do
+    if job.worker == k and job.state == 'running' then
+      if job.closed then
+        jobs[id] = nil   -- its last part was taken: nobody waits for its end
+      else
+        job.state = 'error'
+        job.parts[#job.parts + 1] = {worker = k, id = id, kind = 'error', a = 'the worker vehicle is gone'}
+      end
+    end
+  end
+end
+
 -- Ask for a pool of n workers round the point (a landing). They are spawned one a frame by
 -- update(): a vehicle's spawn is a frame of 0.1-0.6 s, which a landing hides.
 function M.start(n, x, y, z)
@@ -134,9 +166,10 @@ function M.reload(list)
   reloads = {sent = 0, answered = 0, failed = 0, said = {}}
   for k, w in pairs(pool) do
     if w.state ~= 'loading' and w.state ~= 'broken' then
-      w.veh:queueLuaCommand(string.format('if e2rTileWorker and e2rTileWorker.reload then e2rTileWorker.reload(%s, %q, %d) end',
-        serialize(list), NOTIFY, k))
-      reloads.sent = reloads.sent + 1
+      if send(k, string.format('if e2rTileWorker and e2rTileWorker.reload then e2rTileWorker.reload(%s, %q, %d) end',
+        serialize(list), NOTIFY, k)) then
+        reloads.sent = reloads.sent + 1
+      end
     end
   end
   return reloads
@@ -213,7 +246,10 @@ function M.submit(args)
   w.state, w.sent = 'busy', w.sent + 1
   jobs[id] = {worker = k, parts = {}, state = 'running', timer = hptimer(), key = args.i .. '_' .. args.j}
   stats.jobs = stats.jobs + 1
-  w.veh:queueLuaCommand('if e2rTileWorker then e2rTileWorker.job(' .. serialize(args) .. ') end')
+  if not send(k, 'if e2rTileWorker then e2rTileWorker.job(' .. serialize(args) .. ') end') then
+    jobs[id] = nil   -- (never reached a worker: the caller builds the tile itself)
+    return nil
+  end
   return id
 end
 
@@ -247,10 +283,10 @@ function M.go(id, stop)
     w.parked = math.max(0, w.parked - 1)
     stats.resumed = (stats.resumed or 0) + 1
   end
-  -- (one command a stop: the worker counts them)
+  -- (one command a stop: the worker counts them; a worker whose vehicle is gone ends the job: send)
   for _ = (job.went or 0) + 1, stop do
     w.state, w.sent = 'busy', w.sent + 1
-    w.veh:queueLuaCommand('if e2rTileWorker then e2rTileWorker.go(' .. id .. ') end')
+    if not send(job.worker, 'if e2rTileWorker then e2rTileWorker.go(' .. id .. ') end') then return false end
   end
   job.went = stop
   return true
@@ -265,7 +301,7 @@ function M.cancel(id)
     if w then
       -- (the worker says "free" when the cancel leaves it nothing to run)
       w.sent = w.sent + 1
-      w.veh:queueLuaCommand('if e2rTileWorker then e2rTileWorker.cancel(' .. id .. ') end')
+      send(job.worker, 'if e2rTileWorker then e2rTileWorker.cancel(' .. id .. ') end')
       if job.parked then
         w.parked = math.max(0, w.parked - 1)
         stats.parkedDropped = (stats.parkedDropped or 0) + 1
@@ -334,7 +370,12 @@ end
 -- ones their slice (tick). A caller that never calls tick has update do both, as until 24.11.
 function M.update(landing, need, noTick)
   if not exists() then return end
-  if at and #pool < wanted then spawnOne(#pool + 1) end
+  -- (the first free place: a lost worker leaves a hole)
+  if at then
+    for k = 1, wanted do
+      if not pool[k] then spawnOne(k); break end
+    end
+  end
   local said = inbox
   if #said > 0 then
     inbox = {}
@@ -370,7 +411,7 @@ function M.update(landing, need, noTick)
           if part.kind ~= 'ready' then stats.broken = tostring(part.a) end
           -- (an A/B of the VM's collector: test_world.py --workers '{"GC_TUNE": {...}}', tileworker.lua GC)
           if w and part.kind == 'ready' and type(M.GC_TUNE) == 'table' then
-            w.veh:queueLuaCommand('if e2rTileWorker and e2rTileWorker.tuneGC then e2rTileWorker.tuneGC(' .. serialize(M.GC_TUNE) .. ') end')
+            send(part.worker, 'if e2rTileWorker and e2rTileWorker.tuneGC then e2rTileWorker.tuneGC(' .. serialize(M.GC_TUNE) .. ') end')
           end
         end
       elseif part.kind == 'parked' then
@@ -560,12 +601,11 @@ function M.tick(landing, need, boostMs)
   -- (an idle VM is looked at every PEEK frames: tileworker.lua peek, research/perf)
   ctl.peek = (ctl.peek or 0) + 1
   local peek = M.PEEK and ctl.peek % M.PEEK == 0
-  for _, w in pairs(pool) do
-    if w.state == 'busy' then
-      w.veh:queueLuaCommand(tick)
+  for k, w in pairs(pool) do
+    if w.state == 'busy' and send(k, tick) then
       M.sliced, M.boosted = M.sliced + slice + boost, M.boosted + boost
     elseif peek and w.state == 'idle' then
-      w.veh:queueLuaCommand('if e2rTileWorker and e2rTileWorker.peek then e2rTileWorker.peek() end')
+      send(k, 'if e2rTileWorker and e2rTileWorker.peek then e2rTileWorker.peek() end')
     end
   end
   if boost > 0 then
