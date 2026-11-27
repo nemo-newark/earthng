@@ -1325,6 +1325,24 @@ class GeneratorTests(unittest.TestCase):
         grass = build({'area:highway': 'traffic_island', 'surface': 'grass'})
         self.assertFalse([t for t in self.triangles(grass, 'e2rf_paved') if all(240 <= p[0] <= 260 and 248 < p[1] < 252 for p in t)])
 
+    def test_a_bridge_s_traffic_island_is_not_laid_on_the_motorway_under_it(self):
+        # I-43 under West Wisconsin Avenue, Milwaukee (43.0387, -87.9254): the island between the
+        # avenue's two carriageways on the bridge has no layer tag. Its height was the nearest
+        # at-grade road's, the motorway below, and its kerb and lawn lay across the motorway.
+        motorway = {'id': 'm', 'nodes': ['m1', 'm2'], 'width': 14, 'points': [[250, 0, 20.5], [250, 500, 20.5]],
+                    'tags': {'highway': 'motorway', 'oneway': 'yes', 'sidewalk': 'no'}}
+        avenue = [{'id': f'a{y}', 'nodes': [f'a{y}1', f'a{y}2'], 'width': 10, 'points': [[200, y, 27], [300, y, 27]],
+                   'tags': {'highway': 'primary', 'oneway': 'yes', 'sidewalk': 'no', 'bridge': 'yes', 'layer': '1'}}
+                  for y in (243, 257)]
+        island = {'id': 'i', 'kind': 'island', 'tags': {'area:highway': 'traffic_island', 'surface': 'grass'},
+                  'rings': [[[230, 248.5, 0], [270, 248.5, 0], [270, 251.5, 0], [230, 251.5, 0]]]}
+        built = self.build([{'roads': [motorway] + avenue, 'areas': [island],
+                             'terrain': {'rect': [0, 0, 500, 500], 'nx': 2, 'ny': 2, 'heights': [20] * 4}}])[0]
+        low = lambda material: [t for t in self.triangles(built, material)
+                                if all(229 <= p[0] <= 271 and 248 < p[1] < 252 and p[2] < 22 for p in t)]
+        self.assertFalse(low('e2rf_curb'))                      # no kerb across the motorway's lanes
+        self.assertFalse(low('e2rf_ground'))                    # nor its lawn
+
     def test_a_small_roundabout_gets_a_paved_apron_inside_its_ring(self):
         import math
 

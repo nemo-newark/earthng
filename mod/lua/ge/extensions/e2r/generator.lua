@@ -6101,7 +6101,7 @@ end
 -- `height` m slab over the road beside it, its rim a curb face down to `sink` under the road.
 -- Grass on top when tagged so or bigger than `paved` m2, else sett paving. ctx: roads (the
 -- pack's road lines, raw), rect, lift, polygon(material, poly), pause.
-ROADS.islandShape = {height = .15, sink = .2, reach = 25, paved = 60}
+ROADS.islandShape = {height = .15, sink = .2, reach = 25, paved = 60, lanes = .5}
 function ROADS.island(ctx, area)
   local shape, rect = ROADS.islandShape, ctx.rect
   local ring = cleanRing((area.rings or NONE)[1] or NONE)
@@ -6124,6 +6124,33 @@ function ROADS.island(ctx, area)
     end
   end
   if #segments == 0 then return end      -- an island off every road (a pedestrian area's)
+  -- An island whose middle lies on an at-grade carriageway's lanes, with a bridge within reach,
+  -- is the bridge's (OSM seldom tags an island on a deck with its layer): laid on the road under
+  -- it, it was a raised kerb and lawn across a motorway's lanes (I-43 under West Wisconsin
+  -- Avenue, Milwaukee, 43.0387, -87.9254). Not drawn on the road below.
+  do
+    local cx, cy = 0, 0
+    for _, p in ipairs(ring) do cx, cy = cx + p[1], cy + p[2] end
+    cx, cy = cx / #ring, cy / #ring
+    local onLanes, nearBridge = false, false
+    for _, road in ipairs(ctx.roads or NONE) do
+      local tags = road.tags or NONE
+      local bridge, tunnel = ROADS.bridge(tags), ROADS.tunnel(tags)
+      if (bridge and not nearBridge) or (not bridge and not tunnel and not onLanes) then
+        local ps, half = road.points or NONE, (road.width or 7) / 2
+        for k = 1, #ps - 1 do
+          local a, b = ps[k], ps[k + 1]
+          local sx, sy = b[1] - a[1], b[2] - a[2]
+          local l2 = sx * sx + sy * sy
+          local t = l2 > EPS and math.max(0, math.min(1, ((cx - a[1]) * sx + (cy - a[2]) * sy) / l2)) or 0
+          local d = math.sqrt((cx - a[1] - t * sx) ^ 2 + (cy - a[2] - t * sy) ^ 2)
+          if bridge and d < half + r then nearBridge = true; break end
+          if not bridge and tags.highway ~= nil and d < half - shape.lanes then onLanes = true; break end
+        end
+      end
+      if onLanes and nearBridge then return end
+    end
+  end
   local function roadAt(x, y)
     local best, z = math.huge, 0
     for _, s in ipairs(segments) do
