@@ -33,7 +33,8 @@ local function inLevel()
 end
 
 local function clock()
-  return type(os) == 'table' and os.clock and os.clock() or 0
+  local c = type(os) == 'table' and (os.clockhp or os.clock)
+  return c and c() or 0
 end
 
 local function nameOf(obj) return obj:getName() or '' end

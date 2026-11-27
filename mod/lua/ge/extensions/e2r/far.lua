@@ -1267,8 +1267,8 @@ function M.update(p, source, holeR, track, enabled, dropR, built, cellT)
     active = true
   end
   -- re-bind the colour map a few times: the first bind can land while the texture converts
-  if texSpecs and os.clock() - (M.texAt or 0) > 1 and (M.texTries or 0) < 8 then
-    M.texAt, M.texTries = os.clock(), (M.texTries or 0) + 1
+  if texSpecs and (os.clockhp or os.clock)() - (M.texAt or 0) > 1 and (M.texTries or 0) < 8 then
+    M.texAt, M.texTries = (os.clockhp or os.clock)(), (M.texTries or 0) + 1
     M.refreshTextures()
   end
   if RS.empty then

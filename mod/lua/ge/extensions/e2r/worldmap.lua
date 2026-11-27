@@ -46,7 +46,7 @@ M.DOT_CELL, M.ICON_CELL = 46, 64
 -- 27-40 thousand candidates projected a frame made the zoomed-out map slow, 18.11)
 M.MAX_DOTS, M.MAX_ICONS, M.MAX_LABELS = 300, 170, 36
 M.PAD = 0.5                -- the collected box: the view and this share of it again on each side
-M.SLICE = 0.002            -- s of collecting a frame (os.clock); the last markers stay meanwhile
+M.SLICE = 0.002            -- s of collecting a frame (os.clockhp, the wall clock); the last markers stay meanwhile
 M.LABEL_ZOOM = 15          -- names next to icons from this zoom (or a category's labelZoom)
 
 local GROUP_ORDER = {'car', 'transport', 'stay', 'shop', 'money', 'health', 'sight', 'nature', 'water', 'civic'}
@@ -235,7 +235,7 @@ local function collect(z, w, s, e, n)
     t.w, t.e, t.s, t.n = max(-180, w - pw), min(180, e + pw), max(-LAT, s - ph), min(LAT, n + ph)
     local set, bw, bs, be, bn = making, t.w, t.s, t.e, t.n
     job = coroutine.create(function(start)
-      local clock = os.clock
+      local clock = os.clockhp or os.clock
       local function pause()
         if clock() - start > M.SLICE then start = coroutine.yield() end
       end
@@ -243,7 +243,7 @@ local function collect(z, w, s, e, n)
     end)
   end
   if not job then return false end
-  local ok, err = coroutine.resume(job, os.clock())
+  local ok, err = coroutine.resume(job, (os.clockhp or os.clock)())
   if not ok then
     job = nil
     if log then log('W', 'e2r.worldmap', 'collecting the points failed: ' .. tostring(err)) end

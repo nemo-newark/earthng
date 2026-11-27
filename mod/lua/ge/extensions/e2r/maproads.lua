@@ -27,7 +27,7 @@ local floor, max, min, sqrt, log = math.floor, math.max, math.min, math.sqrt, ma
 M.BUDGET = 9000          -- path points sent to the engine a frame (a cased line counts twice)
 M.COARSEST = 6           -- times MIN_PX a crowded view may skip
 M.STEP = 1.4             -- M.coarse goes up and down by this
-M.SLICE = .0025          -- s of taking tiles apart a frame (os.clock)
+M.SLICE = .0025          -- s of taking tiles apart a frame (os.clockhp, the wall clock)
 M.MIN_PX = 2.2           -- a bend smaller than this is not drawn
 M.RASTER_FROM, M.RASTER_TO = 5, 10
 M.VECTOR = 10.5          -- from this zoom the lines are drawn as strokes
@@ -171,13 +171,13 @@ function M.sidecar(catalog, level, west, south, east, north, out, read, decode)
       if not ok or type(text) ~= 'string' then return {} end
       start = coroutine.yield()
       local function pause()
-        if os.clock() - start > M.SLICE then start = coroutine.yield() end
+        if (os.clockhp or os.clock)() - start > M.SLICE then start = coroutine.yield() end
       end
       return M.parse(text, pause, decode)
     end)}
   end
   if job then
-    local ok, lines = coroutine.resume(job.co, os.clock())
+    local ok, lines = coroutine.resume(job.co, (os.clockhp or os.clock)())
     if not ok or coroutine.status(job.co) == 'dead' then
       local t = tiles[job.path]
       job = nil

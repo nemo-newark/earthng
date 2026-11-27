@@ -1,6 +1,6 @@
 -- The named points of the map sidecars (pois.tsv, build_map.py) as one spatial index for the world
 -- map (worldmap.lua, docs/MAP.md "Карта світу"). A catalog is indexed a slice per frame in a
--- coroutine (SLICE seconds of os.clock), so the first opening of the map never stalls the game:
+-- coroutine (SLICE seconds of os.clockhp, the wall clock), so the first opening of the map never stalls the game:
 -- ffi arrays of lat, lon, category and the line's offset in the kept text, and a grid of GRID
 -- degree cells whose points stand best first (pins.lua priority). Names and the OSM facts
 -- (poi_tags.tsv, line for line with pois.tsv) are read from the text only for the points drawn or
@@ -238,7 +238,7 @@ function M.step()
     for _, e in ipairs(entries) do
       if not e.ready then
         job = {e = e, co = coroutine.create(function(start)
-          local clock = os.clock
+          local clock = os.clockhp or os.clock
           local function pause()
             if clock() - start > M.SLICE then start = coroutine.yield() end
           end
@@ -249,7 +249,7 @@ function M.step()
     end
   end
   if job then
-    local ok, err = coroutine.resume(job.co, os.clock())
+    local ok, err = coroutine.resume(job.co, (os.clockhp or os.clock)())
     if not ok then
       job.e.ready, job.e.error = true, tostring(err)
       if log then log('W', 'e2r.poiindex', 'indexing ' .. tostring(job.e.title) .. ' failed: ' .. tostring(err)) end

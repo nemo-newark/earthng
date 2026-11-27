@@ -180,11 +180,11 @@ end
 
 -- a full collection now (seconds-long frames of the landing hide it); returns the ms it took
 function M.collect()
-  local t = os.clock()
+  local t = (os.clockhp or os.clock)()
   collectgarbage('collect')
   local kb = M.count()
   base, lastKb = kb, kb
-  return (os.clock() - t) * 1000
+  return ((os.clockhp or os.clock)() - t) * 1000
 end
 
 -- The touch-down: an array held through the engine's full collection and garbage that lifts the heap
@@ -192,7 +192,7 @@ end
 -- own. Returns the ms it took.
 function M.nudge()
   if not ffi then return M.collect() end
-  local t = os.clock()
+  local t = (os.clockhp or os.clock)()
   local kb = M.count()
   local heldKb = kb * M.HELD
   -- over the 4/3 of the landing's last full collection, if one was seen; else NUDGE of the heap
@@ -205,7 +205,7 @@ function M.nudge()
   nudged = {frames = 0, held = held, heldKb = heldKb}
   M.nudgeMb = {held = heldKb / 1024, garbage = garbageKb / 1024, landingRef = ref and ref / 1024}
   lastKb = M.count()
-  return (os.clock() - t) * 1000
+  return ((os.clockhp or os.clock)() - t) * 1000
 end
 
 function M.lowered() return mode ~= nil and mode == M.LOW and saved ~= M.LOW end

@@ -23,7 +23,10 @@
 -- commands it has taken when it has nothing to run, so GE Lua knows whether that answer is
 -- older than the last command it sent.
 local M = {}
-local clock = os.clock   -- a vehicle VM has no hptimer; os.clock is the wall clock on Windows
+-- a vehicle VM has no hptimer. os.clockhp is the game's wall clock; os.clock is the wall clock only
+-- on Windows: on Linux it is the CPU time of the whole process (every thread of the game), which
+-- ran ahead of the wall several times over and cut each worker's slice to a fraction of what was asked
+local clock = os.clockhp or os.clock
 
 -- A vehicle VM has a fifth of GE Lua's trace cache (maxtrace 2000, maxmcode 4000: the game's
 -- lua/vehicle/main.lua). That is enough for the generator: a Kyiv tile takes the same 850-910 ms
