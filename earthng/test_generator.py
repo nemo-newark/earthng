@@ -645,6 +645,25 @@ class GeneratorTests(unittest.TestCase):
         rise = max(abs(b[1] - a[1]) for a, b in zip(tops, tops[1:]))
         self.assertLess(rise, .5 * .07, tops)                                 # under 7 % on the host's line
 
+    def test_decks_that_part_at_a_node_keep_one_height_while_they_overlap(self):
+        # I-43/I-94 by the Menomonee, Milwaukee (43.0286, -87.9225; 43.0253, -87.9218): a ramp
+        # leaves the motorway's bridge at a shared node. Each deck kept its own profile, and for
+        # their first metres the ramp's asphalt lay under the motorway's lanes, a ledge of
+        # 0.4-0.6 m across them.
+        def deck(name, nodes, points, width, highway):
+            return {'id': name, 'nodes': nodes, 'width': width, 'points': points,
+                    'tags': {'highway': highway, 'oneway': 'yes', 'bridge': 'yes', 'layer': '1', 'sidewalk': 'no'}}
+        main = deck('main', ['n0', 'm1'], [[0, 250, 20], [20, 250, 21], [60, 250, 23], [200, 250, 23]], 14.6, 'motorway')
+        ramp = deck('ramp', ['n0', 'r1'], [[0, 250, 20], [20, 249, 20], [60, 246, 20], [200, 230, 20]], 5.25, 'motorway_link')
+        road = self.build([{'roads': [main, ramp]}])[0]
+        asphalt = [t for t in self.triangles(road) if t]
+        for x in (6, 10, 14, 18):
+            y = 250 - x / 20
+            zs = [z for z in (self.surface_at([t], x, y) for t in asphalt) if z is not None and z > 10]   # the decks
+            self.assertTrue(zs, x)
+            # one surface, not two (the ramp takes the motorway's line; its cross slope stays)
+            self.assertLess(max(zs) - min(zs), .15, (x, sorted(zs)))
+
     def test_a_parapet_leaves_the_mouth_of_a_slip_road_open(self):
         # a link leaving a deck at its own height crosses the deck's parapet line over a few metres
         # of a long segment: judged whole, the parapet stood across the link's mouth
