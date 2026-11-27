@@ -36,9 +36,9 @@ function M.step(now, lat, lon, lang, tiles, toGeo)
       for id, cat in ipairs(index.CATS) do enabled[id] = IMPORTANT[cat] == true end
       query = coroutine.create(function()
         local found, seen = {}, {}
-        local started = os.clock()
+        local started = (os.clockhp or os.clock)()
         local function pause()
-          if os.clock()-started>.001 then coroutine.yield(); started=os.clock() end
+          if (os.clockhp or os.clock)()-started>.001 then coroutine.yield(); started=(os.clockhp or os.clock)() end
         end
         local function add(e, i, priority)
           local a, b = index.position(e, i)

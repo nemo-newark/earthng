@@ -21,8 +21,8 @@ local cache = {}
 
 local function timer()
   if hptimer then return hptimer() end
-  local t0 = os.clock()
-  return {stop = function() return (os.clock() - t0) * 1000 end}
+  local t0 = (os.clockhp or os.clock)()
+  return {stop = function() return ((os.clockhp or os.clock)() - t0) * 1000 end}
 end
 
 -- the job's pause point: the timer is the current frame's (a closure made at the first resume
