@@ -7418,7 +7418,13 @@ function M.onUpdate(dtReal, dtSim)
   -- (started once the automation's test file has had its chance to be read: it sets the interval)
   if not S.watchdog and (test or S.now - (S.phaseAt or S.now) > 3) then
     S.watchdog = true
-    local okProfile, profile = pcall(require, 'jit.profile')
+    -- Only on Windows, where LuaJIT's profiler is a timer thread. Elsewhere it is SIGPROF on the
+    -- process's CPU time, delivered to any of the game's hundred threads: on the native Linux
+    -- client (27.11) the game Lua ran in the profiler's hook mode, slowly, and once hung in it
+    -- for good (main thread at 100 % inside the profile callback's dispatch, gdb).
+    local okProfile, profile = false, nil
+    local lj = rawget(_G, 'jit')
+    if lj and lj.os == 'Windows' then okProfile, profile = pcall(require, 'jit.profile') end
     if okProfile and profile then
       local dumps, lastDump = 0, -1
       -- test.sample (automation): where the landing's Lua time goes, by the function on top of
