@@ -580,6 +580,59 @@ class GeneratorTests(unittest.TestCase):
         asphalt = list(self.triangles(self.build([{'roads': roads}])[0], 'e2rf_road_major'))
         self.assertLess(self.surface_at(asphalt, 250, 248), 21)
 
+    def test_one_deck_keeps_its_parapets_on_the_outside_at_its_ends(self):
+        # I-94 over Hawley Road, Milwaukee (43.0305, -87.9865): the two carriageways' bridges end a
+        # metre apart, and the longer one ends in a stub 10 cm long turned sideways. The end sample
+        # found no mate beside it and took its direction from the stub: the deck's outer edge cut
+        # in across the mate's lanes, and its parapet with it, a railing across the motorway.
+        def bridge(name, x0, x1, y, stub=False):
+            points = line(x0, y, x1, y, 20)
+            if stub:
+                points.append([x1, y + .1, 20])
+            return {'id': name, 'nodes': [name + 'a', name + 'b'], 'width': 14.6,
+                    'tags': {'highway': 'motorway', 'oneway': 'yes', 'bridge': 'yes', 'layer': '1', 'sidewalk': 'no'},
+                    'points': points}
+
+        walls = list(self.triangles(self.build([{'roads': [bridge('n', 0, 48, 263, stub=True),
+                                                           bridge('s', 1, 47, 250)]}])[1], 'e2rf_fence_wall'))
+        tops = [t for t in walls if all(abs(p[2] - 20.55) < .05 for p in t)]       # the kerb walls' tops
+        self.assertTrue(tops)
+        # one slab from y 242.7 to 270.3: kerb walls on those two lines only, none between them
+        self.assertFalse([t for t in tops if any(244 < p[1] < 269 for p in t)], tops)
+        self.assertTrue([t for t in tops if all(p[1] < 244 for p in t)] and [t for t in tops if all(p[1] > 269 for p in t)])
+
+    def test_one_deck_has_no_notch_where_the_mate_bends(self):
+        # I-94 near Kilbournville, Wisconsin (42.8296, -87.9526): where the mate bent at a node, the
+        # host's sample there fell past one segment's end and short of the next one's start, found no mate beside it, and the slab narrowed to the host: a notch
+        # through the mate's lanes down to the road under the bridge
+        def bridge(name, points):
+            return {'id': name, 'nodes': [name + 'a', name + 'b'], 'width': 14.6,
+                    'tags': {'highway': 'motorway', 'oneway': 'yes', 'bridge': 'yes', 'layer': '1', 'sidewalk': 'no'},
+                    'points': points}
+        road = self.build([{'roads': [bridge('n', line(0, 263, 50, 263, 20)),
+                                      bridge('s', [[0, 248, 20], [24, 250, 20], [48, 248, 20]])]}])[0]
+        asphalt = list(self.triangles(road, 'e2rf_road_major'))
+        for x in (8, 16, 20, 24, 28, 32, 40):
+            surface = self.surface_at(asphalt, x, 245)                                   # the mate's lanes
+            self.assertIsNotNone(surface, f'a hole in the deck at x {x}')
+            self.assertAlmostEqual(surface, 20.1, places=2, msg=x)
+
+    def test_one_deck_widens_in_a_step_where_the_mate_joins(self):
+        # I-94/I-43 at West Virginia Street, Milwaukee (43.0253, -87.9218 and 43.0285, -87.9225):
+        # the mate's bridge starts and ends part of the way along the host. Sampled every 8 m, the
+        # slab widened from the host alone to both over one step: a slanted sheet of asphalt in the
+        # air beside the mate's start, and a wedge missing from its lanes after it.
+        def bridge(name, x0, x1, y):
+            return {'id': name, 'nodes': [name + 'a', name + 'b'], 'width': 14.6,
+                    'tags': {'highway': 'motorway', 'oneway': 'yes', 'bridge': 'yes', 'layer': '1', 'sidewalk': 'no'},
+                    'points': line(x0, y, x1, y, 20)}
+        road = self.build([{'roads': [bridge('n', 0, 200, 263), bridge('s', 60, 140, 250)]}])[0]
+        asphalt = list(self.triangles(road, 'e2rf_road_major'))
+        for x in (59, 141):
+            self.assertIsNone(self.surface_at(asphalt, x, 254), x)          # no slab where the mate is not yet
+        for x in (61, 139):
+            self.assertIsNotNone(self.surface_at(asphalt, x, 244), x)       # the mate's lanes from its first metre
+
     def test_a_parapet_leaves_the_mouth_of_a_slip_road_open(self):
         # a link leaving a deck at its own height crosses the deck's parapet line over a few metres
         # of a long segment: judged whole, the parapet stood across the link's mouth

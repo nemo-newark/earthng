@@ -2886,6 +2886,14 @@ ROADS.deck = {depth = 1, footDepth = .5, parapet = .9, thick = .3, repeatU = 2.5
 -- at(w, dz, f, v): the point at fraction w across the wall (0 its road side, 1 its outer face),
 -- dz over the road, fraction f along the piece, u along from the deck's repeat.
 ROADS.deck.rail = {base = .45, post = 2.5, size = .05, cap = .06, hand = .04, metal = 'pipe'}
+-- m an outer edge of a united deck may move between two samples (8 m) and keep its parapet
+ROADS.deck.jump = 2
+-- m each way over which a united deck takes its direction
+ROADS.deck.baseline = 2
+-- m from either end of a united deck within which its samples take the width of the mate beside
+ROADS.deck.endReach = 12
+-- m within which a united deck finds where its width changes (a mate starts or stops beside it)
+ROADS.deck.step = .1
 function ROADS.parapet(face, at, low, f0, f1, ox, oy, depth)
   local deck, r = ROADS.deck, ROADS.deck.rail
   local top, base, R = deck.parapet, r.base, deck.repeatU
@@ -3692,19 +3700,24 @@ function ROADS.unitedDecks(ctx)
       local dx, dy = b[1] - a[1], b[2] - a[2]
       local l2 = dx * dx + dy * dy
       if l2 > EPS then
-        local t = ((x - a[1]) * dx + (y - a[2]) * dy) / l2
-        if t >= 0 and t <= 1 then
-          local qx, qy = a[1] + dx * t, a[2] + dy * t
-          local ddx, ddy = x - qx, y - qy
-          local d2 = ddx * ddx + ddy * ddy
-          if not bestD or d2 < bestD then
-            bestD = d2
-            best = {qx, qy, (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t, math.sqrt(d2), i - 1,
-              dx, dy}
-          end
+        local raw = ((x - a[1]) * dx + (y - a[2]) * dy) / l2
+        -- The nearest point of the whole line, nodes included: at an inner node the point may fall
+        -- past one segment's end and short of the next one's start (the mate bends there), and a
+        -- miss narrowed the deck to the host at that one sample, a notch through the mate's lanes
+        -- down to the road under it (I-94 near Kilbournville, Wisconsin). Past either end of the
+        -- line is no mate (`beyond`).
+        local t = math.max(0, math.min(1, raw))
+        local qx, qy = a[1] + dx * t, a[2] + dy * t
+        local ddx, ddy = x - qx, y - qy
+        local d2 = ddx * ddx + ddy * ddy
+        if not bestD or d2 < bestD then
+          bestD = d2
+          best = {qx, qy, (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t, math.sqrt(d2), i - 1,
+            dx, dy, beyond = (i == 2 and raw < 0) or (i == #pts and raw > 1)}
         end
       end
     end
+    if best and best.beyond then return nil end
     return best
   end
   local function atDist(strip, s)
@@ -3716,8 +3729,26 @@ function ROADS.unitedDecks(ctx)
     local t = math.max(0, math.min(1, (s - dist[k]) / span))
     local a, b = pts[k], pts[k + 1]
     local dx, dy = b[1] - a[1], b[2] - a[2]
-    local l = math.max(EPS, math.sqrt(dx * dx + dy * dy))
-    return a[1] + dx * t, a[2] + dy * t, (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t, dx / l, dy / l, k, t
+    local x, y = a[1] + dx * t, a[2] + dy * t
+    -- the direction over `ROADS.deck.baseline` m each way, not one segment's: a way that ends in a
+    -- stub a few cm long and turned (I-94 over Hawley Road, Milwaukee) turned the deck's end with
+    -- it, and its parapet ran across the lanes
+    local reach = ROADS.deck.baseline
+    local s0, s1 = math.max(dist[1], s - reach), math.min(dist[n], s + reach)
+    local k0, k1 = 1, 1
+    while k0 < n - 1 and dist[k0 + 1] < s0 do k0 = k0 + 1 end
+    while k1 < n - 1 and dist[k1 + 1] < s1 do k1 = k1 + 1 end
+    local function pos(kk, ss)
+      local p, q = pts[kk], pts[kk + 1]
+      local f = math.max(0, math.min(1, (ss - dist[kk]) / math.max(EPS, dist[kk + 1] - dist[kk])))
+      return p[1] + (q[1] - p[1]) * f, p[2] + (q[2] - p[2]) * f
+    end
+    local px, py = pos(k0, s0)
+    local qx, qy = pos(k1, s1)
+    local ux, uy = qx - px, qy - py
+    local l = math.sqrt(ux * ux + uy * uy)
+    if l < EPS then ux, uy, l = dx, dy, math.max(EPS, math.sqrt(dx * dx + dy * dy)) end
+    return x, y, (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t, ux / l, uy / l, k, t
   end
   local function sideWalk(strip, k, sign)
     local walk = strip.walk and strip.walk[k]
@@ -3760,11 +3791,52 @@ function ROADS.unitedDecks(ctx)
         return {x = x, y = y, z = top, tx = tx, ty = ty, nx = nx, ny = ny, left = left, right = right, s = s, depth = depth}
       end
       local length = host.dist[#host.dist] - host.dist[1]
-      local samples, s = {}, host.dist[1]
-      samples[1] = frame(s)
+      local stations, s = {host.dist[1]}, host.dist[1]
       while s < host.dist[#host.dist] - .01 do
         s = math.min(host.dist[#host.dist], s + 8)
-        samples[#samples + 1] = frame(s)
+        stations[#stations + 1] = s
+      end
+      -- A mate that starts or stops along the host (a carriageway that climbs onto the bridge
+      -- part of the way along it) changed the deck's width between two samples 8 m apart: a
+      -- slanted slab reached out over the mate's road still on its way up, a sheet of asphalt
+      -- in the air (I-94 at West Virginia Street, Milwaukee). Between two samples whose width
+      -- differs by more than `jump`, the change is found by halving to within `step` m and
+      -- sampled on both sides of it: a step, not a slope.
+      local jump, endReach, stepGap = ROADS.deck.jump, ROADS.deck.endReach, ROADS.deck.step
+      local function differ(p, q) return math.abs(p.left - q.left) > jump or math.abs(p.right - q.right) > jump end
+      local samples = {}
+      for _, t in ipairs(stations) do
+        local b = frame(t)
+        local a = samples[#samples]
+        if a and differ(a, b) then
+          local lo, hi = a, b
+          while hi.s - lo.s > stepGap do
+            local mid = frame((lo.s + hi.s) / 2)
+            if differ(lo, mid) then hi = mid else lo = mid end
+          end
+          if lo ~= a then samples[#samples + 1] = lo end
+          if hi ~= b then samples[#samples + 1] = hi end
+        end
+        samples[#samples + 1] = b
+      end
+      -- The two bridges of a dual carriageway seldom end at the same place: a metre's difference
+      -- and the end sample found no mate beside it, so the deck's outer edge stepped in across the
+      -- mate's lanes between it and its neighbour, and the parapet with it. The samples within
+      -- `endReach` m of an end take the width of the first one inward that is wider by more than
+      -- `jump` (a mate that stops farther from the end keeps its own ending: no parapet over it).
+      for _, step in ipairs({1, -1}) do
+        local first = step == 1 and 1 or #samples
+        for _, side in ipairs({{'left', 1}, {'right', -1}}) do
+          local key, out = side[1], side[2]
+          local e, k = samples[first], first + step
+          while samples[k] and math.abs(samples[k].s - e.s) <= endReach do
+            if (samples[k][key] - e[key]) * out > jump then
+              for m = first, k - step, step do samples[m][key] = samples[k][key] end
+              break
+            end
+            k = k + step
+          end
+        end
       end
       local function corner(sample, offset, dz, u, v)
         return {sample.x + sample.nx * offset, sample.y + sample.ny * offset, sample.z + lift + dz, u, v}
@@ -3792,8 +3864,13 @@ function ROADS.unitedDecks(ctx)
                 local p, q = corner(a, offA, dz or -a.depth, u0, v), corner(b, offB, dz or -b.depth, u1, v)
                 return {p[1] + (q[1] - p[1]) * f, p[2] + (q[2] - p[2]) * f, p[3] + (q[3] - p[3]) * f, p[4] + (q[4] - p[4]) * f, v}
               end
+              -- An edge that jumps between two samples is where a mate starts or stops running beside
+              -- the host (the two bridges of a dual carriageway end a few metres apart): its line ran
+              -- slantwise over the mate's lanes, a railing across the motorway (I-94 over Hawley Road,
+              -- Milwaukee). No parapet there; the mate carries on as its own road.
+              local jump = math.abs(edgeA - edgeB) > ROADS.deck.jump
               local free = {}
-              for s = 1, pieces do free[s] = not (ctx.onOther and ctx.onOther(group, line((s - .5) / pieces, edgeA, edgeB, 0, 0))) end
+              for s = 1, pieces do free[s] = not jump and not (ctx.onOther and ctx.onOther(group, line((s - .5) / pieces, edgeA, edgeB, 0, 0))) end
               local s = 1
               while s <= pieces do
                 if free[s] then
