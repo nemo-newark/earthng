@@ -16942,9 +16942,29 @@ local function build(cells, i, j, options)
     -- The way a deck carries on as, at a node where the two meet and nothing else does, is no
     -- other carriageway beside it: the last 2 m of a parapet lie within reach of that way's first
     -- point, and a bridge mapped in pieces had a gap in its parapet and its face at every joint.
+    -- The two must leave the node in opposite directions: two ways that both arrive from one side
+    -- are a merge (or a split) whose third way the tile does not hold (it lies over the tile's
+    -- edge), and their inner parapets stood across the merged lanes (I-94 southbound by the
+    -- Menomonee, Milwaukee, 43.0312, -87.9228).
     local carriesOn = {}
     do
-      local at = {}
+      local at, ends = {}, {}
+      -- the unit direction from a strip's end into the strip, over 5 m or its whole length
+      local function away(strip, e)
+        local pts = strip.points or NONE
+        if #pts < 2 then return nil end
+        local first, last, step = 1, #pts, 1
+        if e == 2 then first, last, step = #pts, 1, -1 end
+        local o, q = pts[first], nil
+        for i = first + step, last, step do
+          q = pts[i]
+          if (q[1] - o[1]) ^ 2 + (q[2] - o[2]) ^ 2 >= 25 then break end
+        end
+        local dx, dy = q[1] - o[1], q[2] - o[2]
+        local l = math.sqrt(dx * dx + dy * dy)
+        if l < EPS then return nil end
+        return dx / l, dy / l
+      end
       for _, strip in ipairs(strips) do
         local nodes = strip.road and strip.road.nodes or NONE
         for e = 1, 2 do
@@ -16952,15 +16972,21 @@ local function build(cells, i, j, options)
             local id = tostring(nodes[e])
             local list = at[id] or {}
             at[id], list[#list + 1] = list, strip
+            local el = ends[id] or {}
+            ends[id], el[#el + 1] = el, e
           end
         end
       end
-      for _, list in pairs(at) do
+      for id, list in pairs(at) do
         if #list == 2 and list[1] ~= list[2] then
-          for n = 1, 2 do
-            local a, b = list[n], list[3 - n]
-            carriesOn[a] = carriesOn[a] or {}
-            carriesOn[a][b] = true
+          local ax, ay = away(list[1], ends[id][1])
+          local bx, by = away(list[2], ends[id][2])
+          if not ax or not bx or ax * bx + ay * by < -.5 then
+            for n = 1, 2 do
+              local a, b = list[n], list[3 - n]
+              carriesOn[a] = carriesOn[a] or {}
+              carriesOn[a][b] = true
+            end
           end
         end
       end

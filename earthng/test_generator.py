@@ -664,6 +664,23 @@ class GeneratorTests(unittest.TestCase):
             # one surface, not two (the ramp takes the motorway's line; its cross slope stays)
             self.assertLess(max(zs) - min(zs), .15, (x, sorted(zs)))
 
+    def test_two_decks_merging_at_a_node_keep_their_parapets_off_each_other(self):
+        # I-94 southbound by the Menomonee, Milwaukee (43.0312, -87.9228): two carriageways merge
+        # at a node whose third way (the one they become) lies in the next tile. With only the
+        # two at the node they were taken for one way carrying on, never for each other's
+        # surface, and their inner parapets crossed the merged lanes.
+        def bridge(name, points):
+            return {'id': name, 'nodes': [name + 'a', 'merge'], 'width': 10.75, 'points': points,
+                    'tags': {'highway': 'motorway', 'oneway': 'yes', 'bridge': 'yes', 'layer': '1', 'sidewalk': 'no'}}
+        a = bridge('a', [[0, 238, 20], [100, 250, 20]])
+        b = bridge('b', [[0, 262, 20], [100, 250, 20]])
+        tops = [t for t in self.triangles(self.build([{'roads': [a, b]}])[1], 'e2rf_fence_wall')
+                if all(abs(p[2] - 20.55) < .05 for p in t)]                    # the kerb walls' tops
+        self.assertTrue(tops)
+        # where the two overlap (the last ~45 m) no kerb wall stands between their outer edges
+        inside = [t for t in tops if all(p[0] > 60 and 246 < p[1] < 254 for p in t)]
+        self.assertFalse(inside, inside[:4])
+
     def test_a_parapet_leaves_the_mouth_of_a_slip_road_open(self):
         # a link leaving a deck at its own height crosses the deck's parapet line over a few metres
         # of a long segment: judged whole, the parapet stood across the link's mouth
