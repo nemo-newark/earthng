@@ -2262,6 +2262,24 @@ function ROADS.collisionWall(scene, a, b, bottom, top, step)
   scene.polygon('col_bldg', {{a[1], a[2], bottom}, {b[1], b[2], bottom}, {b[1], b[2], top}, {a[1], a[2], top}}, false)
   scene.hooks.cell = nil
 end
+-- The tube strip: what ROADS.portals and ROADS.bore read of each strip they are given, and all
+-- they may read. A road's strip (build) has it, and so does anything else that runs in a tunnel
+-- and hands them a strip of its own (the tracks' tubes, RAIL.tubes): a field read here that is not
+-- listed is one the others do not have. test_generator test_a_tube_strip_needs_only_its_fields
+-- gives them a strip that has these and fails on any other.
+--   tags        ROADS.tunnel(tags): whether the strip is a tunnel at all (the rest is read only then)
+--   points      {{x, y, z}, ...}: the floor's line, z the floor's height there
+--   hw          the floor's half width (m); the tube stands ROADS.portal.side past it
+--   edge(k, offset, dz) -> {x, y, z}: the point `offset` m left of point k across the line (negative:
+--               right), at the floor's height there plus dz
+--   dist        {m, ...}: each point's distance along the line (the walls' texture, the lights)
+--   road.nodes  {first, ..., last}: the ids of the line's ends; an end another tube strip shares is
+--               no mouth (no portal), ids compared with tostring
+--   material    the floor's material, or nil for road_asphalt
+--   head        the room over the floor (m), or nil for ROADS.portal.head
+--   tubeTops    written by ROADS.portals: the tube's top over its floor at each point, lowered
+--               under a road over it; ROADS.bore reads it (nil: head and shell, as written there)
+ROADS.TUBE_STRIP = {'tags', 'points', 'hw', 'edge', 'dist', 'road', 'material', 'head', 'tubeTops'}
 -- A tunnel the surface pass skips: a floor, a tube, a portal at each mouth that does not
 -- run on into another tunnel, and a ceiling light every 24 m. The tube is a box with an
 -- inside and an outside (`shell` m of concrete): where its floor lies near the surface it
@@ -2294,12 +2312,13 @@ function ROADS.portals(ctx)
     local pts, edge = strip.points, strip.edge
     if ROADS.tunnel(strip.tags or {}) and edge and pts and #pts >= 2 then
       local hw = (strip.hw or 4) + spec.side
+      local head = strip.head or spec.head
       local out = hw + spec.shell
       local nodes = strip.road and strip.road.nodes or {}
       -- the tube's top over its floor at each point, and its inside height: a road over a chord,
       -- sampled every `step` m along it and five times across the tube, lowers both its ends
       local tops, heads = {}, {}
-      for k = 1, #pts do tops[k] = spec.head + spec.shell end
+      for k = 1, #pts do tops[k] = head + spec.shell end
       if ctx.over then
         for k = 1, #pts - 1 do
           local length = math.sqrt((pts[k + 1][1] - pts[k][1]) ^ 2 + (pts[k + 1][2] - pts[k][2]) ^ 2)
@@ -2332,7 +2351,7 @@ function ROADS.portals(ctx)
       -- sheet, spec.v, once over their height or width, or the course ran along the tube as a
       -- pale band on each wall and a beam down the roof.)
       local function lift(p, z, u, across)
-        local f = across or 1 - z / (spec.head + spec.shell)
+        local f = across or 1 - z / (head + spec.shell)
         return {p[1], p[2], (p[3] or 0) + z, u, u and spec.v[1] + (spec.v[2] - spec.v[1]) * f or nil}
       end
       for k = 1, #pts - 1 do
@@ -2382,7 +2401,7 @@ function ROADS.portals(ctx)
           local cx, cy = (l[1] + r[1]) / 2 + dx * spec.thick / 2, (l[2] + r[2]) / 2 + dy * spec.thick / 2
           local reach = wide / 2 + spec.pier / 2
           -- under a road over the mouth, no higher than its tube
-          local head, top = heads[endK], z + spec.head + spec.brow
+          local head, top = heads[endK], z + head + spec.brow
           if ctx.over then
             local half = wide / 2 + spec.pier
             local n = math.max(2, math.ceil(2 * half / (spec.step / 4)))
@@ -2432,7 +2451,7 @@ function ROADS.bore(strips)
       local tops = strip.tubeTops
       for k = 1, #pts - 1 do
         -- (the tube's own top, under a road over it: ROADS.portals)
-        local high = (tops and math.max(tops[k], tops[k + 1]) or portal.head + portal.shell) + spec.over
+        local high = (tops and math.max(tops[k], tops[k + 1]) or (strip.head or portal.head) + portal.shell) + spec.over
         local quad = {edge(k, w, 0), edge(k, -w, 0), edge(k + 1, -w, 0), edge(k + 1, w, 0)}
         for _, tri in ipairs({{quad[1], quad[2], quad[3]}, {quad[1], quad[3], quad[4]}}) do
           local a, b, c = tri[1], tri[2], tri[3]
@@ -26474,7 +26493,7 @@ M.shopHeight = BLD.height
 M.coverIndex, M.hiddenRuns, M.wallPieces = BLD.cover, BLD.hidden, BLD.pieces
 M.shopStyle = BLD.shopStyle
 M.seamLip = ROADS.seamLip
-M.bore, M.offTubes = ROADS.bore, ROADS.offTubes
+M.bore, M.offTubes, M.portals, M.TUBE_STRIP = ROADS.bore, ROADS.offTubes, ROADS.portals, ROADS.TUBE_STRIP
 -- a seated road's parts, for the tests (test_road_seat.py)
 M.VERGE, M.FALL, M.YARD_ROADS = ROADS.VERGE, ROADS.FALL, ROADS.YARD
 -- the lawn beside a road and a far tile's tree cards (earthng/test_ahead.py)
