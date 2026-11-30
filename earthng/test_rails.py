@@ -5,8 +5,11 @@ from pathlib import Path
 
 from lupa.luajit21 import LuaRuntime
 from shapely.geometry import LineString
+import numpy as np
 import build_country as country
 import country_format as binary
+import fast_profile
+import fast_sources
 import fast_style as style
 import looks
 from test_country import Store
@@ -15,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STREET = {'id': 'street', 'nodes': ['a', 'b'], 'width': 8, 'tags': {'highway': 'residential'},
           'points': [[0, 90, 0], [500, 90, 0]]}
 BROAD = {'railway': 'rail', 'gauge': '1520'}
+RAIL_LIFT = .05
 
 
 class PackTests(unittest.TestCase):
@@ -61,6 +65,103 @@ class PackTests(unittest.TestCase):
         self.assertEqual((min(xs), max(xs)), (-100, 1100))
         back = binary.decode_cell(binary.encode_cell(copy.deepcopy(cell), (0, 0)), (0, 0), [0, 0, 1000, 1000])
         self.assertEqual([f['tags'] for f in back['lines'] if f['kind'] == 'rail'], [BROAD])
+
+
+def _line(x0, y0, x1, y1, n=20):
+    return [[x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n] for k in range(n + 1)]
+
+
+class SolveTests(unittest.TestCase):
+    """Tracks solved with the roads (fast_profile.solve, fast_sources.rail_segments)."""
+
+    @staticmethod
+    def height(profile, s):
+        return float(np.interp(s, profile[0], profile[1]))
+
+    def test_a_track_under_a_road_bridge_passes_under_its_embankment(self):
+        # 30.11, I-94 over the Milwaukee line: the DEM holds the freeway's embankment as ground
+        bump = lambda q: 100 + 7 * np.clip(1 - np.abs(np.asarray(q)[:, 1]) / 40, 0, 1)
+        road = [{'id': 1, 'tags': {'highway': 'motorway'}, 'xy': _line(-400, 0, -30, 0), 'nodes': [1, 2], 'width': 14},
+                {'id': 2, 'tags': {'highway': 'motorway', 'bridge': 'yes', 'layer': '1'}, 'xy': _line(-30, 0, 30, 0, 6),
+                 'nodes': [2, 3], 'width': 14},
+                {'id': 3, 'tags': {'highway': 'motorway'}, 'xy': _line(30, 0, 400, 0), 'nodes': [3, 4], 'width': 14}]
+        rail = [{'id': 4, 'tags': {'railway': 'rail'}, 'xy': _line(0, -500, 0, 500, 50), 'nodes': [-10, -11], 'width': 4}]
+        alone, _ = fast_profile.solve(road, bump)
+        both, _ = fast_profile.solve(road + rail, bump)
+        deck = max(both[1][1])
+        self.assertAlmostEqual(deck, max(alone[1][1]), delta=.3, msg='the deck is not lifted for the track')
+        under = self.height(both[3], 500)
+        self.assertGreaterEqual(deck - under, fast_profile.CLEARANCE - .1)
+        self.assertLess(under, 103, 'the track keeps low, not up on the bump')
+
+    def test_a_layer_2_deck_asks_one_clearance_of_a_track_under_it(self):
+        # 30.11, I-94 (layer 2) at Washington St: the track under it was pushed 12 m down, a 28 % ramp
+        flat = lambda q: np.full(len(q), 100.)
+        road = [{'id': 1, 'tags': {'highway': 'motorway'}, 'xy': _line(-400, 0, -30, 0), 'nodes': [1, 2], 'width': 14},
+                {'id': 2, 'tags': {'highway': 'motorway', 'bridge': 'yes', 'layer': '2'}, 'xy': _line(-30, 0, 30, 0, 6),
+                 'nodes': [2, 3], 'width': 14},
+                {'id': 3, 'tags': {'highway': 'motorway'}, 'xy': _line(30, 0, 400, 0), 'nodes': [3, 4], 'width': 14}]
+        rail = [{'id': 4, 'tags': {'railway': 'rail'}, 'xy': _line(0, -500, 0, 500, 50), 'nodes': [-10, -11], 'width': 4}]
+        p, _ = fast_profile.solve(road + rail, flat)
+        deck, under = max(p[1][1]), self.height(p[3], 500)
+        self.assertGreaterEqual(deck - under, fast_profile.CLEARANCE)
+        self.assertLess(deck - under, fast_profile.CLEARANCE + 1, 'one clearance under it, not two')
+
+    def test_a_rail_bridge_over_a_road_lifts_the_track_and_dips_the_road(self):
+        flat = lambda q: np.full(len(q), 100.)
+        rail = [{'id': 1, 'tags': {'railway': 'rail'}, 'xy': _line(0, -500, 0, -15, 30), 'nodes': [-1, -2], 'width': 4},
+                {'id': 2, 'tags': {'railway': 'rail', 'bridge': 'yes', 'layer': '1'}, 'xy': _line(0, -15, 0, 15, 3),
+                 'nodes': [-2, -3], 'width': 4},
+                {'id': 3, 'tags': {'railway': 'rail'}, 'xy': _line(0, 15, 0, 500, 30), 'nodes': [-3, -4], 'width': 4}]
+        road = [{'id': 4, 'tags': {'highway': 'secondary'}, 'xy': _line(-400, 0, 400, 0, 40), 'nodes': [5, 6], 'width': 10}]
+        p, _ = fast_profile.solve(rail + road, flat)
+        deck, under = max(p[1][1]), self.height(p[3], 400)
+        self.assertGreaterEqual(deck - under, fast_profile.CLEARANCE - .1)
+        self.assertGreater(deck, 101, 'the track rises')
+        self.assertLess(under, 99, 'the road dips')
+        # a track's grade stays gentle
+        for k in (0, 2):
+            s, h = np.asarray(p[k][0]), np.asarray(p[k][1])
+            self.assertLess(np.max(np.abs(np.diff(h) / np.maximum(np.diff(s), .5))), fast_profile.RAIL_GRADE + .01)
+
+    def test_a_level_crossing_is_one_height_with_its_street(self):
+        slope = lambda q: 100 + .02 * np.asarray(q)[:, 0] + .03 * np.asarray(q)[:, 1]
+        rail = [{'id': 1, 'tags': {'railway': 'rail'}, 'xy': _line(0, -300, 0, 300, 30), 'nodes': [-1, -2], 'width': 4}]
+        road = [{'id': 2, 'tags': {'highway': 'residential'}, 'xy': _line(-200, 0, 200, 0), 'nodes': [1, 2], 'width': 8}]
+        p, _ = fast_profile.solve(rail + road, slope)
+        self.assertAlmostEqual(self.height(p[0], 300), self.height(p[1], 200), delta=.05)
+
+    def test_tracks_split_at_switches_and_keep_apart_from_road_nodes(self):
+        class Frame:
+            @staticmethod
+            def local(lon, lat):
+                return [v * 1000 for v in lon], [v * 1000 for v in lat]
+        rails = {7: ({'railway': 'rail'}, [(1, 0, 0), (2, .1, 0), (3, .2, 0)]),
+                 8: ({'railway': 'rail', 'bridge': 'yes'}, [(2, .1, 0), (4, .1, .1)])}
+        segments = fast_sources.rail_segments(rails, Frame, 10)
+        self.assertEqual([s['nodes'] for s in segments], [[-2, -3], [-3, -4], [-3, -5]])
+        self.assertEqual([s['id'] for s in segments], [10, 11, 12])
+        lines = fast_sources.rail_lines(segments[:2], [([0, 100], [1, 2]), ([0, 100], [2, 4])])
+        self.assertEqual(lines['7'][0], [0, 0, 1])
+        self.assertEqual(lines['7'][-1], [200, 0, 4])
+        self.assertEqual(len(lines['7']), 3, 'the shared node once')
+
+    def test_a_clipped_piece_takes_the_solved_line(self):
+        line = [[0, 0, 10], [100, 0, 12], [200, 0, 11]]
+        out = country._solved_rail(line, LineString([(50, 0), (150, 0)]))
+        self.assertEqual([p[:2] for p in out], [[50, 0], [100, 0], [150, 0]])
+        self.assertEqual([round(p[2], 3) for p in out], [11, 12, 11.5])
+        self.assertIsNone(country._solved_rail(line, LineString([(50, 5), (150, 5)])), 'off the line')
+
+    def test_a_cell_marks_a_solved_track(self):
+        store = Store()
+        line = (-5, 'rail', {'tags': dict(BROAD)}, LineString([(-3000, 500), (4000, 500)]))
+        store.scenery = lambda rect: [line]
+        store.rail_line = lambda wid: [[-3000, 500, 50], [4000, 500, 120]] if wid == 5 else None
+        cell = country.compile_cell(store, [0, 0, 1000, 1000])
+        rail = [f for f in cell['lines'] if f['kind'] == 'rail'][0]
+        self.assertEqual(rail['tags'][country.SOLVED_RAIL], '1')
+        self.assertAlmostEqual(rail['points'][0][2], 50 + 70 * 2900 / 7000, places=3)
 
 
 class GeneratorTests(unittest.TestCase):
@@ -187,10 +288,163 @@ class GeneratorTests(unittest.TestCase):
         self.assertTrue(self.corners(layers, 'e2rf_paved'))
         self.assertFalse(self.corners(layers, 'e2rf_ballast'))
 
-    def test_tracks_make_no_collision(self):
+    def test_no_tree_or_plant_grows_on_the_bed(self):
+        # 30.11, Milwaukee: crowns stood on the tracks and lawn squares holed the bed
+        forest = {'id': 'wood', 'kind': 'forest', 'rings': [[[0, 0], [500, 0], [500, 500], [0, 500]]]}
+        track = self.track([[0, 300], [500, 300]], {'railway': 'rail'})
+        scene = self.g.build(self.table([{'areas': [forest], 'lines': [track]}]), 0, 0,
+                             self.table({'terrainStep': 100, 'relief': False, 'tune': {'lanes': 0}}))[1]
+        statics = [item for item in scene['items'].values() if item.kind == 'static']
+        self.assertTrue(statics, 'the forest is planted')
+        bed = 1.435 / 2 + 1.25
+        trees = [item for item in statics if 'groundcover' not in item.shape and 'grass' not in item.shape
+                 and 'rock' not in item.shape and 'lawn' not in item.name]
+        self.assertTrue(trees)
+        self.assertFalse([item.shape for item in trees if abs(item.pos[2] - 300) < bed + 2.5])
+        self.assertFalse([item.shape for item in statics if abs(item.pos[2] - 300) < bed])
+        # the same forest without the track has crowns there
+        bare = self.g.build(self.table([{'areas': [forest]}]), 0, 0,
+                            self.table({'terrainStep': 100, 'relief': False, 'tune': {'lanes': 0}}))[1]
+        self.assertTrue([item for item in bare['items'].values() if item.kind == 'static' and abs(item.pos[2] - 300) < bed])
+
+    def solved(self, points, ident='t', **tags):
+        line = self.track([], {'railway': 'rail', 'e2r_solved': '1', **tags}, ident)
+        line['points'] = points
+        return line
+
+    def test_a_solved_track_shapes_the_ground_into_a_cutting(self):
+        terrain = {'rect': [0, 0, 500, 500], 'nx': 21, 'ny': 21, 'heights': [100] * 441}
+        line = self.solved([[0, 300, 94], [500, 300, 94]])
+        layers = self.g.build(self.table([{'lines': [line], 'terrain': terrain}]), 0, 0,
+                              self.table({'terrainStep': 25, 'maxTrees': 0, 'relief': False, 'tune': {'lanes': 0}}))[:2]
+        bed = self.corners(layers, 'e2rf_track')
+        self.assertTrue(bed)
+        self.assertLess(max(p[2] for p in bed), 95, 'the bed lies in the cutting')
+        # an unsolved track is laid on the ground as it is
+        plain = self.track([[0, 300], [500, 300]], {'railway': 'rail'})
+        plain['points'] = [[0, 300, 94], [500, 300, 94]]
+        layers = self.g.build(self.table([{'lines': [plain], 'terrain': terrain}]), 0, 0,
+                              self.table({'terrainStep': 25, 'maxTrees': 0, 'relief': False, 'tune': {'lanes': 0}}))[:2]
+        self.assertGreater(min(p[2] for p in self.corners(layers, 'e2rf_track')), 99)
+
+    def test_a_solved_rail_bridge_has_its_own_deck_over_the_street(self):
+        # 30.11, W Layton Ave: a bridge of the track over a street drew nothing
+        bridge = self.solved([[200, 60, 7], [200, 120, 7]], bridge='yes', layer='1')
+        layers = self.build(lines=[bridge])
+        rails = [p for p in self.corners(layers, 'e2rf_rail') if 80 < p[1] < 100]
+        self.assertTrue(rails, 'the rails cross the street on the deck')
+        self.assertTrue(all(abs(p[2] - (7 + .05 + .15)) < .05 for p in rails))
+        concrete = self.corners(layers, 'e2rf_fence_wall')
+        self.assertTrue(concrete)
+        self.assertAlmostEqual(min(p[2] for p in concrete if 85 < p[1] < 95), 7 - 1.2, places=2)
+        # no pier on the street (y 86..94), an abutment at each end
+        self.assertFalse([p for p in concrete if 86 < p[1] < 94 and p[2] < 5])
+        self.assertTrue([p for p in concrete if p[1] < 61 and p[2] < 1])
+        self.assertTrue([p for p in concrete if p[1] > 119 and p[2] < 1])
+        # the same bridge of an older pack (heights off the DEM) still draws nothing
+        self.assertFalse(self.corners(self.build(lines=[self.track([[200, 60], [200, 120]], {'railway': 'rail', 'bridge': 'yes'})]),
+                                      'e2rf_fence_wall'))
+
+    def test_a_double_track_bridge_is_one_deck_with_no_wall_between_or_across_the_tracks(self):
+        # 30.11, W Layton Ave: each track's deck put a wall on the other track, and the caps where
+        # the bridge's ways meet their approaches' stood across the rails
+        lines = [self.solved([[x, 60, 7], [x, 120, 7]], f'b{x}', bridge='yes', layer='1') for x in (198, 202)]
+        lines += [self.solved([[x, 120, 7], [x, 200, 7], [x, 260, 0]], f'a{x}') for x in (198, 202)]
+        layers = self.build(lines=lines)
+        walls = self.corners(layers, 'e2rf_fence_wall')
+        bed = 7 + RAIL_LIFT
+        # nothing over the two beds (x 196.03..203.97)
+        over = [p for p in walls if 196 < p[0] < 204 and p[2] > bed + .1]
+        self.assertFalse(over)
+        # the outer walls stand
+        self.assertTrue([p for p in walls if p[0] < 196 and p[2] > bed + .5])
+        self.assertTrue([p for p in walls if p[0] > 204 and p[2] > bed + .5])
+
+    def test_a_raised_track_over_a_lower_track_stays_an_open_deck(self):
+        # 30.11, Washington St: a 20 m bridge way, its approaches' walls began at the lower tracks
+        lower = self.solved([[0, 200, 0], [500, 200, 0]], 'low')
+        upper = self.solved([[200, 120, 7], [200, 280, 7]], 'up')
+        walls = self.corners(self.build(lines=[lower, upper]), 'e2rf_fence_wall')
+        self.assertTrue(walls)
+        self.assertFalse([p for p in walls if abs(p[1] - 200) < 3 and p[2] < 5], 'headroom over the lower track: no wall on it')
+
+    def test_a_solved_track_over_low_ground_runs_on_a_walled_embankment(self):
+        # 30.11, W Layton Ave: past the bridge's ends the bed fell 5.5 m to the street's ground
+        bridge = self.solved([[200, 60, 7], [200, 120, 7]], bridge='yes', layer='1')
+        approach = self.solved([[200, 120, 7], [200, 200, 7], [200, 260, 0]], 'a')
+        layers = self.build(lines=[bridge, approach])
+        rails = [p for p in self.corners(layers, 'e2rf_rail') if 120 < p[1] < 190]
+        self.assertTrue(rails)
+        self.assertTrue(all(p[2] > 6.5 for p in rails), 'the track keeps its line past the bridge')
+        walls = [p for p in self.corners(layers, 'e2rf_fence_wall') if 125 < p[1] < 190]
+        self.assertLess(min(p[2] for p in walls), 7 - 1.2 - 1, 'walls down to the ground, under a soffit')
+        # where the line meets the ground the track is laid on it again
+        self.assertTrue([p for p in self.corners(layers, 'e2rf_track') if p[1] > 252])
+
+    def test_a_rail_bridge_under_a_road_bridge_keeps_its_own_deck(self):
+        # 30.11, North-South Freeway over the 20 m rail bridge over two tracks: the freeway's deck
+        # 9 m over the rail bridge took its rails, and no rail bridge was drawn
+        freeway = {'id': 'fw', 'nodes': ['c', 'd'], 'width': 14, 'tags': {'highway': 'motorway', 'bridge': 'yes', 'layer': '2'},
+                   'points': [[0, 200, 16], [500, 200, 16]]}
+        bridge = self.solved([[200, 180, 7], [200, 220, 7]], bridge='yes', layer='1')
+        layers = self.build(roads=[STREET, freeway], lines=[bridge])
+        rails = [p for p in self.corners(layers, 'e2rf_rail') if 185 < p[1] < 215]
+        self.assertTrue(rails)
+        self.assertTrue(all(abs(p[2] - (7 + RAIL_LIFT + .15)) < .05 for p in rails), 'the rails on the rail bridge, not the freeway')
+        self.assertTrue([p for p in self.corners(layers, 'e2rf_ballast') if 185 < p[1] < 215 and abs(p[2] - 7) < .1])
+
+    def test_a_solved_track_lies_at_its_line_the_ground_pressed_under_it(self):
+        # 30.11: a track under a short rail bridge lay on the ground the lattice spread from the
+        # raised approach beside it, 1-2 m over its line in humps
+        terrain = {'rect': [0, 0, 500, 500], 'nx': 21, 'ny': 21, 'heights': [100] * 441}
+        low = self.solved([[0, 300, 98], [500, 300, 98]], 'low')
+        high = self.solved([[200, 312, 104], [200, 420, 104]], 'high')
+        layers = self.g.build(self.table([{'lines': [low, high], 'terrain': terrain}]), 0, 0,
+                              self.table({'terrainStep': 25, 'maxTrees': 0, 'relief': False, 'tune': {'lanes': 0}}))[:2]
+        rails = [p for p in self.corners(layers, 'e2rf_rail') if abs(p[1] - 300) < 2]
+        self.assertTrue(rails)
+        self.assertLess(max(p[2] for p in rails), 98 + RAIL_LIFT + .15 + .03, 'the track keeps its line')
+        ground = [p for p in self.corners(layers, 'e2rf_ground') if abs(p[1] - 300) < 3]
+        self.assertTrue(ground)
+
+    def flat(self, lines, roads=()):
+        terrain = {'rect': [0, 0, 500, 500], 'nx': 21, 'ny': 21, 'heights': [100] * 441}
+        return self.g.build(self.table([{'lines': lines, 'roads': list(roads), 'terrain': terrain}]), 0, 0,
+                            self.table({'terrainStep': 25, 'maxTrees': 0, 'relief': False, 'tune': {'lanes': 0}}))[:2]
+
+    def test_the_gap_between_two_parallel_beds_is_filled(self):
+        # 30.11: a tyre caught in the gap between the beds of a double track
+        lines = [self.solved([[0, y, 99], [500, y, 99]], f't{y}') for y in (300, 305)]
+        ballast = self.corners(self.flat(lines), 'e2rf_ballast')
+        middle = [p for p in ballast if 302.4 < p[1] < 302.6]
+        self.assertTrue(middle, 'the two fills meet in the middle')
+        self.assertTrue(all(abs(p[2] - (99 + RAIL_LIFT)) < .03 for p in middle))
+        # the outer edges taper down; nothing between the tracks does
+        outer = [p for p in ballast if p[1] < 298 or p[1] > 307]
+        self.assertTrue(outer)
+        self.assertLess(min(p[2] for p in outer), 99)
+
+    def test_a_bed_tapers_and_keeps_within_a_bridge_deck_at_its_end(self):
+        hw = 1.435 / 2 + 1.25
+        bridge = self.solved([[200, 60, 99], [200, 120, 99]], bridge='yes', layer='1')
+        approach = self.solved([[200, 120, 99], [200, 400, 99]], 'a')
+        ballast = self.corners(self.flat([bridge, approach]), 'e2rf_ballast')
+        open_ = [abs(p[0] - 200) for p in ballast if 200 < p[1] < 300]
+        self.assertGreater(max(open_), hw + 1.4, 'a taper 1.5 m past the bed on open ground')
+        self.assertLess(max(open_), hw + 1.5 + .01)
+        end = [abs(p[0] - 200) for p in ballast if 119 < p[1] < 121]
+        self.assertTrue(end)
+        self.assertLessEqual(max(end), hw + .45 + .01, 'no wider than the deck where it meets it')
+
+    def test_a_car_drives_on_the_bed_and_through_the_rails(self):
+        # 30.11: on a solved track's line, over the ground pressed under it, the car met the ground
         collision = self.lua.execute((ROOT / 'mod/lua/ge/extensions/e2r/collision.lua').read_text(encoding='utf8'))
-        for kind in ('track', 'rail', 'rail_side', 'ballast'):
+        for kind in ('rail', 'rail_side'):
             self.assertTrue(collision.QUIET.scene['e2rf_' + kind])
+        for kind in ('track', 'ballast'):
+            self.assertFalse(collision.QUIET.scene['e2rf_' + kind])
+            mesh = self.lua.table_from({'material': 'e2rf_' + kind})
+            self.assertFalse(collision.quiet(self.lua.table_from([mesh]), 'scene'))
 
 
 if __name__ == '__main__':

@@ -72,6 +72,11 @@ TUBE_SIDE = 1.
 GRADE_MAX = {'motorway': .05, 'trunk': .05, 'primary': .06, 'secondary': .06, 'tertiary': .07,
              'motorway_link': .07, 'trunk_link': .07, 'primary_link': .07, 'secondary_link': .07}
 GRADE_DEFAULT, GRADE_PASSES, STIFF_MAX = .08, 4, 30.
+# A track (fast_sources.rail_segments: tags with railway, no highway) climbs at RAIL_GRADE at
+# most and bends RAIL_STIFF times stiffer than a road: a line of rail does not follow the 24 m
+# DEM's bumps, among them the embankments and decks of the roads over it, which the DEM holds
+# as ground (I-94 over the Milwaukee line: the track rose 7 m into the freeway's deck).
+RAIL_GRADE, RAIL_STIFF = .03, 20.
 # A deck dipping this far between two higher parts of itself is filled to their level (brim) and
 # the solve runs again, SAG_PASSES times at most, the weight of a sagging station SAG_WEIGHT.
 SAG_TOL, SAG_PASSES, SAG_WEIGHT = .3, 3, 30.
@@ -356,6 +361,36 @@ def python_close_pairs(pos, seg_of, width, ground, same):
     if not out[0]:
         return np.zeros(0, int), np.zeros(0, int), np.zeros(0)
     return tuple(np.concatenate(v) for v in out)
+
+
+def track_mask(segments):
+    """Which solve segments are tracks (fast_sources.rail_segments: a railway tag, no highway)."""
+    return np.array([bool(seg['tags'].get('railway')) and not seg['tags'].get('highway') for seg in segments], bool)
+
+
+def edge_rules(segments, track, edge_seg, dem_grade):
+    """Each solve edge's bending factor (on ALPHA) and steepest grade, by the segment it lies on.
+    A road keeps GRADE_MAX of its class, or its hill where the DEM is steeper. A track bends
+    RAIL_STIFF times stiffer and climbs RAIL_GRADE at most, whatever the DEM: what the 24 m DEM holds
+    as a hill beside it is often a road's embankment or deck (I-94 over the tracks at Washington
+    St, Milwaukee: 28 % ramps; the track rose 7 m into the freeway's deck)."""
+    on_track = track[edge_seg]
+    road_max = np.array([GRADE_MAX.get(segments[k]['tags'].get('highway'), GRADE_DEFAULT) for k in edge_seg], float)
+    edge_max = np.where(on_track, RAIL_GRADE, np.maximum(road_max, dem_grade + .01))
+    return np.where(on_track, RAIL_STIFF, 1.), edge_max
+
+
+def tracks_under_decks(track, upper_seg, lower_seg, underpasses, separation):
+    """The clearance rules of the decked crossings (upper over lower segment) where a road's deck
+    passes over a track: (under_rail mask, held, separation), held 0 for such a crossing and for
+    each of the `underpasses` that follow them in the solve's list.
+    The deck keeps its height and the track takes all of the clearance in a cutting: the deck's DEM
+    target is sound, the track's is the deck's own embankment. One clearance whatever the deck's
+    layer: I-94 (layer 2) over the approach of a track's own bridge (layer 1) pushed the approach
+    12 m under the freeway, a 28 % ramp beside its bridge (Washington St, Milwaukee)."""
+    under_rail = track[lower_seg] & ~track[upper_seg]
+    held = np.r_[np.where(under_rail, 0., 1.), np.zeros(underpasses)]     # 0: the upper road is not moved by its spring
+    return under_rail, held, np.where(under_rail, CLEARANCE + CLEAR_SLACK, separation)
 
 
 def layer(tags):
@@ -682,9 +717,9 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     mw = weight * np.maximum(mass, .5)
     degree = np.bincount(np.array([node_index[n] for seg in segments for n in seg['nodes']]), minlength=nvar)
     flat = np.where((degree[ea] >= 3) | (degree[eb] >= 3), JUNCTION_FLAT, 1.)
-    ce, ct = ALPHA * flat / el, BETA / tl ** 3
-    edge_max = np.array([GRADE_MAX.get(segments[k]['tags'].get('highway'), GRADE_DEFAULT) for k in seg_of[:-1][same]])
-    edge_max = np.maximum(edge_max, np.abs(dem[eb] - dem[ea]) / el + .01)   # a hill street keeps its hill
+    track = track_mask(segments)
+    bend, edge_max = edge_rules(segments, track, seg_of[:-1][same], np.abs(dem[eb] - dem[ea]) / el)
+    ce, ct = ALPHA * flat * bend / el, BETA / tl ** 3
     stiff = np.ones(len(ea))
     widths = np.clip(np.array([seg.get('width', 4.) for seg in segments]), .5, 80.)
     pa, pe, pt = close_pairs(pos_st, seg_of, widths[seg_of], k_st == 0, same)
@@ -759,12 +794,13 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     ua, ub, uu, ut = (np.r_[x, y] for x, y in zip((ua, ub, uu, ut), over))
     xa, xb, xu, xt = np.r_[xa, ua], np.r_[xb, ub], np.r_[xu, uu], np.r_[xt, ut]
     xv = (ids[xa], ids[xa + 1], ids[xb], ids[xb + 1])
-    # 0: the upper road is not moved by its spring (an underpass's street; a deck over a tunnel's
-    # stretch under it, stations_under_decks)
-    held = np.r_[np.where(under_deck, 0., 1.), np.zeros(len(ua))]
+    under_rail, held, separation = tracks_under_decks(track, seg_of[xa[:decked]], seg_of[xb[:decked]], len(ua), separation)
+    # and a deck over a tunnel's stretch under it is held as a deck over a track is (stations_under_decks)
+    held[:decked] = np.where(under_deck, 0., held[:decked])
     xc = ((1 - xu) * held, xu * held, -(1 - xt), -xt)
     def clearance(h):
-        # an underpass's is measured from the street as solved, which its own spring leaves alone
+        # an underpass's (and a track's under a deck) is measured from the upper road as solved,
+        # which its own spring leaves alone
         street = (1 - xu) * h[xv[0]] + xu * h[xv[1]]
         return np.r_[separation - (1 - held[:decked]) * street[:decked], UNDERPASS - street[decked:]]
     clear = clearance(target)
@@ -863,7 +899,9 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     # gives part of the clearance only: its target is raised by the shortfall and solved again.
     base = mw * target
     aim = clear.copy()
-    ceiling = aim + CLEAR_EXTRA
+    # (a track under a deck that stays put chases nothing: its aim follows the deck as solved, which
+    # the start's target does not know; a layer 2 deck's target stood 13 m up)
+    ceiling = np.where(np.r_[under_rail, np.zeros(len(ua), bool)], np.inf, aim + CLEAR_EXTRA)
     steep = sagging = 0
     for sag_pass in range(SAG_PASSES + 1):
         for grade_pass in range(GRADE_PASSES + 1):

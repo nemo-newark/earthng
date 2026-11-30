@@ -24,7 +24,7 @@ import shapely
 from shapely.geometry import LineString, MultiPoint, Point
 from shapely.ops import transform
 
-VERSION = 'fast-37'         # source index cache: a tunnel's stretch under decks: one clearance, no dive beside it (fast_profile)
+VERSION = 'fast-35'         # source index cache: tracks stiffer, one clearance under a road deck (fast_profile)
 GEOMETRY = 'fast-33'         # mesh/material semantics; bump to reject tiles built by older code
 TILE = 500.0
 ROAD_LIFT = 0.12            # road surface over its profile (the ground mesh sits 0.25 under the DEM)
@@ -523,6 +523,96 @@ def read_ways(path, sha256):
     return roads, feet, decks
 
 
+# A track's bed in the height solve (generator.lua RAIL: half the gauge plus a 1.25 m shoulder
+# each side): ribbons of side-by-side tracks and of a street over a level crossing touch, and
+# the solve ties them to one height (fast_profile COUPLE).
+RAIL_WIDTH = 4.
+
+
+def read_rails(path, sha256):
+    """The railway and tram ways of one source tile the height solve takes with the roads, as
+    fast_style draws them (no tunnels): {way id: (tags, [(node, lon, lat), ...])}. Its own pass: the
+    native reader of the roads (rust/crates/osm ways.rs) stays as it is."""
+    import osmium
+    import fast_style
+    if hashlib.sha256(Path(path).read_bytes()).hexdigest() != sha256:
+        raise ValueError(f'OSM checksum mismatch: {path}')
+    rails = {}
+
+    class Reader(osmium.SimpleHandler):
+        def way(self, w):
+            if w.id in rails or fast_style.line_kind(w.tags) != 'rail':
+                return
+            nodes = [(n.ref, n.lon, n.lat) for n in w.nodes if n.location.valid()]
+            if len(nodes) == len(w.nodes) and len(nodes) >= 2:
+                rails[w.id] = (fast_style.rail_tags(w.tags), nodes)
+
+    Reader().apply_file(str(path), locations=True,
+                        filters=[osmium.filter.KeyFilter('railway').enable_for(osmium.osm.WAY)])
+    return rails
+
+
+def rail_segments(rails, frame, first_id):
+    """Solve segments of the tracks: each way cut where another track shares its node (a
+    switch), node keys negative (-1 - OSM id) so no track shares a road's node variable; a level
+    crossing is tied to its street by the overlap of their ribbons instead (fast_profile COUPLE)."""
+    refs = Counter(n[0] for _, nodes in rails.values() for n in nodes)
+    out = []
+    for wid in sorted(rails):
+        tags, nodes = rails[wid]
+        x, y = frame.local([n[1] for n in nodes], [n[2] for n in nodes])
+        xy = list(zip(x, y))
+        cuts = [0] + [k for k in range(1, len(nodes) - 1) if refs[nodes[k][0]] > 1] + [len(nodes) - 1]
+        for a, b in zip(cuts, cuts[1:]):
+            pts = [xy[a]] + [xy[k] for k in range(a + 1, b + 1)
+                             if math.hypot(xy[k][0] - xy[k - 1][0], xy[k][1] - xy[k - 1][1]) > 0.01]
+            if len(pts) < 2 or sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(pts, pts[1:])) < .1:
+                continue
+            out.append({'id': first_id + len(out), 'way': wid, 'tags': dict(tags, railway=tags.get('railway', 'rail')),
+                        'xy': [[round(q[0], 3), round(q[1], 3)] for q in pts],
+                        'nodes': [-1 - nodes[a][0], -1 - nodes[b][0]], 'width': RAIL_WIDTH})
+    return out
+
+
+def rail_lines(rails, profiles):
+    """{way id: [[x, y, h], ...]}: each way's segments end to end, their vertices and the
+    solve's stations (every fast_profile.STEP m), the height along its profile."""
+    out = {}
+    for seg, (ps, ph) in zip(rails, profiles):
+        xy = np.asarray(seg['xy'], dtype=float)
+        cum = np.r_[0., np.cumsum(np.linalg.norm(np.diff(xy, axis=0), axis=1))]
+        at = np.unique(np.r_[cum, np.asarray(ps, dtype=float)])
+        pts = np.column_stack([np.interp(at, cum, xy[:, 0]), np.interp(at, cum, xy[:, 1]), np.interp(at, ps, ph)])
+        line = out.setdefault(str(seg['way']), [])
+        if line and math.hypot(line[-1][0] - pts[0][0], line[-1][1] - pts[0][1]) < .01:
+            pts = pts[1:]
+        line.extend([[round(float(p[0]), 3), round(float(p[1]), 3), round(float(p[2]), 3)] for p in pts])
+    return out
+
+
+def read_all_rails(files, shas):
+    """read_rails of every source tile, the first tile's copy of a way that crosses into another."""
+    rails = {}
+    for f, h in zip(files, shas):
+        for wid, rail in read_rails(f, h).items():
+            rails.setdefault(wid, rail)
+    return rails
+
+
+def save_rail_lines(target, tracks, profiles):
+    """The tracks' solved lines (rail_lines) as the index's rails.json (Store.rail_line); returns
+    how many ways it holds."""
+    lines = rail_lines(tracks, profiles)
+    (Path(target) / 'rails.json').write_text(json.dumps(lines, separators=(',', ':')), encoding='utf8')
+    return len(lines)
+
+
+def road_nodes(node_h):
+    """The solve's node heights without the tracks' own (rail_segments: negative keys): the index's
+    node table is the roads'."""
+    return {n: h for n, h in node_h.items() if not (isinstance(n, int) and n < 0)}
+
+
 def read_roads(path, sha256):
     """Drivable ways of one source tile: {way id: (tags, [(node, lon, lat), ...])}."""
     return read_ways(path, sha256)[0]
@@ -931,7 +1021,8 @@ def _prepare(source, output, dem, emit=print, point=None, cancelled=None, box=No
             feet.setdefault(wid, road)
         decks.update(deck)
     del parts
-    emit(f'roads parsed in {time.perf_counter()-started:.1f}s')
+    rails = read_all_rails(files, shas)
+    emit(f'roads parsed in {time.perf_counter()-started:.1f}s ({len(rails)} tracks)')
     check()
     emit(f'lanes carried over to {infer_lanes(roads)} untagged ways')
     order = sorted(roads)
@@ -1000,14 +1091,23 @@ def _prepare(source, output, dem, emit=print, point=None, cancelled=None, box=No
     zoom = dem_zoom(dem, index['package_box'])
     terrain = Terrain(dem, frame, zoom)
     # a wilderness region (Everest's Tibetan side) has no road at all: nothing to solve
+    # the tracks are solved with the roads (a bridge over one clears it, a level crossing is
+    # one height with its street) and kept apart from them: no road, junction or mouth of theirs
+    tracks = rail_segments(rails, frame, len(segments) + 1) if segments else []
+    del rails
     if segments:
         if every_xy is None:
             every_xy = np.concatenate([np.asarray(seg['xy']) for seg in segments])
+        if tracks:
+            every_xy = np.concatenate([every_xy] + [np.asarray(seg['xy']) for seg in tracks])
         mosaic = fast_profile.Mosaic(terrain, every_xy)
         del every_xy
-        profiles, node_h = fast_profile.solve(segments, lambda q: mosaic.sample(q, missing=True), emit=emit)
+        profiles, node_h = fast_profile.solve(segments + tracks, lambda q: mosaic.sample(q, missing=True), emit=emit)
         for seg, (ps, ph) in zip(segments, profiles):
             seg['prof'] = [np.round(ps, 2).tolist(), np.round(ph, 3).tolist()]
+        ways = save_rail_lines(target, tracks, profiles[len(segments):])
+        node_h = road_nodes(node_h)
+        emit(f'{len(tracks)} track segments of {ways} ways solved with the roads')
         del mosaic, profiles
     else:
         node_h = {}
@@ -1137,6 +1237,15 @@ class Store:
         rows = [row for row in rows if kinds is None or row[1] in kinds]
         return [(fid,kind,json.loads(data),geometry) for (fid,kind,data,_),geometry
                 in zip(rows,shapely.from_wkb([row[3] for row in rows]).tolist())]
+
+    def rail_line(self, wid):
+        """The solved [[x, y, h], ...] of track way wid (rails.json of an index from fast-34 on), or None."""
+        lines = self.__dict__.get('_rails')
+        if lines is None:
+            path = self.directory / 'rails.json'
+            lines = json.loads(path.read_text(encoding='utf8')) if path.exists() else {}
+            self._rails = lines
+        return lines.get(str(wid))
 
     def node(self, nid):
         return json.loads(self.db.execute('SELECT data FROM nodes WHERE id=?',(nid,)).fetchone()[0])

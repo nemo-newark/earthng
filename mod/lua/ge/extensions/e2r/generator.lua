@@ -3753,6 +3753,18 @@ end
 -- main road's plain approach to a bridge, both sides (none on a way tagged e2r:rails=register:
 -- the road register's rails are its own barrier=guard_rail ways). ctx: strips, rect, ground(x, y), face,
 -- pause, sidewalk (m).
+-- A pier keeps off the tracks under its deck (30.11, I-94 and Howard Ave over the Milwaukee line:
+-- a pier on the rails): each segment of each bed (ctx.tracks, RAIL.beds' {points, hw}) joins
+-- `below`, the {ax, ay, bx, by, r} of what a pier may not stand within r of
+function ROADS.keepOffTracks(below, tracks, clear)
+  for _, track in ipairs(tracks or NONE) do
+    local ps = track.points
+    for k = 1, #ps - 1 do
+      below[#below + 1] = {ps[k][1], ps[k][2], ps[k + 1][1], ps[k + 1][2], track.hw + clear}
+    end
+  end
+end
+
 function ROADS.substructure(ctx)
   local deck, pier, rail, rect, ground, face = ROADS.deck, ROADS.deck.pier, ROADS.rail, ctx.rect, ctx.ground, ctx.face
   local function owns(x, y) return x >= rect[1] and x < rect[3] and y >= rect[2] and y < rect[4] end
@@ -3780,6 +3792,7 @@ function ROADS.substructure(ctx)
           end
         end
       end
+      ROADS.keepOffTracks(below, ctx.tracks, pier.clear)
     end
     for _, s in ipairs(below) do
       local ax, ay, bx, by, r = s[1], s[2], s[3], s[4], s[5]
@@ -5454,6 +5467,11 @@ end
 local SIGNS = {dir = GDC .. 'italy_traf_sign_', near = .5, mouth = 1.2, priority = 5, speedAt = 8,
   oneway = 3, noentry = 1, crossing = 2, minor = 2, top = 3, lights = 30,
   lead = 45, pair = 30, cluster = 45, slots = 3, reach = 15, rail = 6,
+  -- a level crossing a driver has already been warned of: another crossing node `railAhead` m or
+  -- less before it, within `railSide` m of the same line (two tracks over one carriageway: one
+  -- crossbuck and one warning for the pair, not one a track; the other carriageway's nodes of a
+  -- divided road lie farther off to the side)
+  railAhead = 30, railSide = 3.5,
   speeds = {[30] = true, [50] = true, [60] = true, [80] = true, [90] = true, [100] = true}}
 SIGNS.models = {give_way = 'give_way', stop_sign = 'stop', priority = 'priorityroad', crossing = 'zebra',
   oneway = 'one_way', noentry = 'noentry', roundabout = 'roundabout', dead_end = 'dead_end',
@@ -5473,6 +5491,29 @@ SIGNS.warnings = {curve_l = true, curve_r = true, twist_l = true, twist_r = true
   zebra_ahead = true, ring_ahead = true, rough = true, rocks = true, hump = true, danger = true, narrow = true}
 SIGNS.american = {give_way = 'yield', noentry = 'noentry_us', oneway = 'oneway_us', no_overtaking = 'nopass',
   crossing = 'ped_us', dead_end = 'deadend_us', priority = false, roundabout = false}
+-- the unit direction of a polyline at its vertex k (point order), from its neighbours
+function SIGNS.tangent(pts, k)
+  local a, b = pts[math.max(1, k - 1)], pts[math.min(#pts, k + 1)]
+  local dx, dy = b[1] - a[1], b[2] - a[2]
+  local l = math.sqrt(dx * dx + dy * dy)
+  if l < EPS then return 1, 0 end
+  return dx / l, dy / l
+end
+
+-- whether a driver going (tx, ty) through level crossing `point` passed another one just before
+-- it (SIGNS.railAhead, railSide): its crossbuck and warning already stand for this one
+function SIGNS.railBehind(points, point, tx, ty)
+  local p = point.pos
+  for _, q in ipairs(points) do
+    if q ~= point and q.kind == 'level_crossing' and q.pos then
+      local dx, dy = q.pos[1] - p[1], q.pos[2] - p[2]
+      local along, side = dx * tx + dy * ty, math.abs(dx * ty - dy * tx)
+      if along < -.5 and along >= -SIGNS.railAhead and side <= SIGNS.railSide then return true end
+    end
+  end
+  return false
+end
+
 -- what `kind` is under the current style: 'model' (the game's), a drawn face's name, or false (none)
 function SIGNS.faceOf(kind)
   local st = SIGNS.style
@@ -5795,6 +5836,9 @@ function SIGNS.plan(roads, mouths, order, points, cutsOf, pause)
         if back then add('crossing', road, s + SIGNS.crossing, -1, point.id .. ':b') end
         warnAhead('zebra_ahead', road, s, point.id, fwd, back)
       elseif point.kind == 'level_crossing' then
+        local tx, ty = SIGNS.tangent(road.points, k)
+        if fwd and SIGNS.railBehind(wanted, point, tx, ty) then fwd = false end
+        if back and SIGNS.railBehind(wanted, point, -tx, -ty) then back = false end
         if fwd then add('rail', road, s - SIGNS.rail, 1, point.id .. ':f') end
         if back then add('rail', road, s + SIGNS.rail, -1, point.id .. ':b') end
         warnAhead('danger', road, s, point.id, fwd, back)
@@ -8068,7 +8112,8 @@ end
 -- road(x, y, reach, deck) -> the carriageway's (or a deck's) surface z within reach m of its
 -- edge (negative: that far inside it) or nil, postsoviet, pause.
 local RAIL = {step = 8, fine = 1, seen = 30, inside = -.15, shoulder = 1.25, lift = .05, height = .15, head = .072,
-  flush = .012, sleepers = 4 * .545}
+  flush = .012, sleepers = 4 * .545, clear = 2.5, free = .5, raised = .6, level = 1.5,
+  taper = 1.5, gap = 2.5, even = .5}
 function RAIL.gauge(tags, postsoviet)
   local mm = tonumber(tostring(tags.gauge or ''):match('^%s*(%d+)'))
   if mm and mm >= 500 and mm <= 2000 then return mm / 1000 end
@@ -8083,7 +8128,68 @@ function RAIL.cover(area)
   return area.kind
 end
 
+-- Whether a plant at (x, y) asking `pad` m off a road would stand on a track (bins: YARD.reserve
+-- of each OSM segment, r its bed's half width plus RAIL.clear): grass and
+-- stones (pad 0) keep `free` m off the bed's edge, a lawn square (1.5, its middle) a metre, its
+-- own half, a crown (3.5) RAIL.clear m.
+function RAIL.blocked(bins, x, y, pad)
+  local extra = math.max(RAIL.free, math.min(RAIL.clear, (pad or 3.5) - .5))
+  for _, s in ipairs(bins[math.floor(x / 50) * 65536 + math.floor(y / 50)] or NONE) do
+    local r = s.r - RAIL.clear + extra
+    local t = math.max(0, math.min(1, ((x - s.a[1]) * s.dx + (y - s.a[2]) * s.dy) / s.len2))
+    if (s.a[1] + s.dx * t - x) ^ 2 + (s.a[2] + s.dy * t - y) ^ 2 < r * r then return true end
+  end
+  return false
+end
+
 function RAIL.lay(ctx, lines)
+  -- the tracks' centre lines by 50 m bin, for a deck that has another beside it (ctx.beside)
+  local bins = {}
+  for _, line in ipairs(lines) do
+    local pts = line.points or NONE
+    if line.kind == 'rail' and BOX.touches(pts, ctx.rect, 60) then
+      for k = 1, #pts - 1 do
+        local a, b = pts[k], pts[k + 1]
+        local entry = {a = a, dx = b[1] - a[1], dy = b[2] - a[2], line = line, za = a[3] or 0, zb = b[3] or 0}
+        entry.len2 = math.max(EPS, entry.dx * entry.dx + entry.dy * entry.dy)
+        for bx = math.floor((math.min(a[1], b[1]) - 8) / 50), math.floor((math.max(a[1], b[1]) + 8) / 50) do
+          for by = math.floor((math.min(a[2], b[2]) - 8) / 50), math.floor((math.max(a[2], b[2]) + 8) / 50) do
+            local key = bx * 65536 + by
+            local bin = bins[key] or {}
+            bins[key], bin[#bin + 1] = bin, entry
+          end
+        end
+      end
+    end
+  end
+  -- whether another track's centre line passes within r m of (x, y); with `under`, only one
+  -- lower than that there (a track the deck passes over)
+  ctx.beside = function(x, y, r, own, under)
+    for _, s in ipairs(bins[math.floor(x / 50) * 65536 + math.floor(y / 50)] or NONE) do
+      if s.line ~= own and s.line.id ~= own.id then
+        local t = math.max(0, math.min(1, ((x - s.a[1]) * s.dx + (y - s.a[2]) * s.dy) / s.len2))
+        if (s.a[1] + s.dx * t - x) ^ 2 + (s.a[2] + s.dy * t - y) ^ 2 < r * r
+            and (not under or s.za + (s.zb - s.za) * t < under) then return true end
+      end
+    end
+    return false
+  end
+  -- the nearest other solved track on the ground (no bridge's) whose centre line is between lo
+  -- and hi m from (x, y) along (nx, ny), parallel to it: its distance and its line's height there
+  ctx.mate = function(x, y, nx, ny, own, lo, hi)
+    local best, z
+    for _, s in ipairs(bins[math.floor(x / 50) * 65536 + math.floor(y / 50)] or NONE) do
+      if s.line ~= own and s.line.id ~= own.id and RAIL.solved(s.line) and not ROADS.bridge(s.line.tags or NONE) then
+        local t = math.max(0, math.min(1, ((x - s.a[1]) * s.dx + (y - s.a[2]) * s.dy) / s.len2))
+        local vx, vy = s.a[1] + s.dx * t - x, s.a[2] + s.dy * t - y
+        local d = math.sqrt(vx * vx + vy * vy)
+        if d > lo and d < hi and vx * nx + vy * ny > .95 * d and (not best or d < best) then
+          best, z = d, s.za + (s.zb - s.za) * t
+        end
+      end
+    end
+    return best, z
+  end
   for _, line in ipairs(lines) do
     local pts = line.points or NONE
     if line.kind == 'rail' and #pts >= 2 and BOX.touches(pts, ctx.rect, 4) then
@@ -8093,10 +8199,35 @@ function RAIL.lay(ctx, lines)
   end
 end
 
+-- The road surface z a track's knot takes (a level crossing's, a tram's street or deck), or
+-- nil. A solved track (own: its height there) takes one only at its own line: a freeway's deck
+-- 9 m over a short rail bridge (30.11) put the rails up on the freeway, no bridge under them.
+function RAIL.ownSurface(z, own)
+  if z and own and math.abs(z - own) > RAIL.level then return nil end
+  return z
+end
+
+-- A solved track's knot on the ground (zl, zr: the ground at its edges) put at its own line:
+-- - the ground cannot hold it up (an abutment's approach beside the street under the bridge: the
+--   12.5 m lattice put a 6 m drop on the bed): a `span` on a walled embankment (RAIL.span), an open
+--   deck with no `wall` over a lower street or track (a short bridge way whose approach begins at
+--   the edge of what it crosses, Washington St);
+-- - otherwise a `bed` with the ground pressed under it (RAIL.pressBeds) and its edges filled or
+--   tapered (RAIL.edges). Draped, a track under a short rail bridge took the ground the lattice
+--   spread between it and the raised approach beside it: 1-2 m over its line, in a hump (30.11).
+function RAIL.seat(ctx, knot, own, hw, line)
+  if own - math.max(knot.zl, knot.zr) > RAIL.raised then
+    knot.zl, knot.zr, knot.span = own, own, true
+    knot.wall = not RAIL.over(ctx, knot.x, knot.y, hw, own, line)
+  else
+    knot.zl, knot.zr, knot.bed = own, own, true
+  end
+end
+
 -- The knots of one track: {x, y, nx, ny (the mitred normal), s (m along), z (flush) or zl, zr
 -- (the drawn ground at the bed's edges), skip (on a bridge over no deck), near (a road within
 -- `seen` m, when `sides` asks)}, only the OSM segments that reach the tile
-function RAIL.knots(ctx, pts, hw, deck, sides)
+function RAIL.knots(ctx, pts, hw, deck, sides, solved, line)
   local R, rect, out = RAIL, ctx.rect, {}
   local dirs = {}
   for k = 1, #pts - 1 do
@@ -8137,14 +8268,20 @@ function RAIL.knots(ctx, pts, hw, deck, sides)
             local nx, ny = -d[2], d[1]
             if index == 1 then nx, ny = ax, ay elseif index == #ts then nx, ny = bx, by end
             local knot = {x = x, y = y, nx = nx, ny = ny, s = along + d[3] * t, vertex = index == #ts and k + 1 or nil}
-            local z = ctx.road(x, y, deck and .3 or R.inside, deck)
+            -- (a solved track's own height here: the pack's line)
+            local own = solved and (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t or nil
+            local z = RAIL.ownSurface(ctx.road(x, y, deck and .3 or R.inside, deck), own)
             if z then
               knot.z = z + R.flush
+            elseif deck and own then
+              -- its own deck (RAIL.span) at the line the pack solved
+              knot.zl, knot.zr, knot.span = own, own, true
             elseif deck then
               knot.skip = true
             else
               knot.zl, knot.zr = ctx.ground(x - nx * hw, y - ny * hw), ctx.ground(x + nx * hw, y + ny * hw)
               knot.near = sides == 'near' and ctx.road(x, y, R.seen, false) ~= nil
+              if own then RAIL.seat(ctx, knot, own, hw, line) end
             end
             out[#out + 1] = knot
           end
@@ -8165,7 +8302,7 @@ function RAIL.track(ctx, line)
   -- beds of tracks side by side or through a switch overlap: each its own few mm, no flicker
   local lift = R.lift + (hash(tostring(line.id or '')) % 5) * .004
   local station = tags.service == 'yard' or tags.service == 'siding' or tags.service == 'spur'
-  local knots = RAIL.knots(ctx, line.points, hw, ROADS.bridge(tags), station and 'near')
+  local knots = RAIL.knots(ctx, line.points, hw, ROADS.bridge(tags), station and 'near', RAIL.solved(line), line)
   local polygon = ctx.polygon
   -- the top of the rail at side s (-1 / 1) of knot p, and its foot
   local function top(p, s)
@@ -8184,6 +8321,7 @@ function RAIL.track(ctx, line)
         polygon('track', {{a.x - a.nx * hw, a.y - a.ny * hw, a.zl + lift, 0, va}, {b.x - b.nx * hw, b.y - b.ny * hw, b.zl + lift, 0, vb},
           {b.x + b.nx * hw, b.y + b.ny * hw, b.zr + lift, 1, vb}, {a.x + a.nx * hw, a.y + a.ny * hw, a.zr + lift, 1, va}}, true)
       end
+      if a.bed and b.bed then RAIL.edges(ctx, knots, k, hw, lift, line) end
       for _, s in ipairs({-1, 1}) do
         local ta, fa = top(a, s)
         local tb, fb = top(b, s)
@@ -8194,6 +8332,257 @@ function RAIL.track(ctx, line)
         end
       end
     end
+  end
+  RAIL.span(ctx, knots, hw, line)
+end
+
+-- The outer edge of a solved track's bed (RAIL.knots `bed`) on side `side` at knot k: {x, y, z}.
+-- Toward another solved track beside it (a double track, ctx.mate) the gap between the beds is
+-- filled to the middle, at the two lines' mean height there; elsewhere the edge tapers `taper` m
+-- down to just under the ground, so a wheel climbs back on (30.11: a tyre caught in the gap
+-- between two beds and on their sheer edges). Next to a deck, a road or the track's end the
+-- taper keeps within the deck's own overhang (RAIL.deck.wide): nothing sticks out past a bridge.
+function RAIL.outer(ctx, knots, k, side, hw, lift, line)
+  local R, p = RAIL, knots[k]
+  local nx, ny = p.nx * side, p.ny * side
+  local key = side < 0 and 'left' or 'right'
+  local cached = p[key]
+  if cached then return cached end
+  local mate, zm
+  if ctx.mate then mate, zm = ctx.mate(p.x, p.y, nx, ny, line, 2 * hw - 1, 2 * hw + R.gap) end
+  local out
+  if mate and math.abs(zm - p.zl) < R.even then
+    local o = math.max(hw, mate / 2)
+    out = {p.x + nx * o, p.y + ny * o, (p.zl + zm) / 2 + lift}
+  elseif mate then
+    out = {p.x + nx * hw, p.y + ny * hw, p.zl + lift}
+  else
+    local prev, next = knots[k - 1], knots[k + 1]
+    local whole = prev and next and prev.bed and next.bed
+    local w = whole and R.taper or RAIL.deck.wide
+    local x, y = p.x + nx * (hw + w), p.y + ny * (hw + w)
+    if ctx.road(x, y, .5, false) or ctx.road(x, y, .5, true) then w = 0; x, y = p.x + nx * hw, p.y + ny * hw end
+    local g = ctx.ground(x, y)
+    out = {x, y, w > 0 and math.min(p.zl + lift, (g or p.zl) - .05) or p.zl + lift}
+  end
+  p[key] = out
+  return out
+end
+
+function RAIL.edges(ctx, knots, k, hw, lift, line)
+  local a, b = knots[k], knots[k + 1]
+  for _, side in ipairs({-1, 1}) do
+    local oa, ob = RAIL.outer(ctx, knots, k, side, hw, lift, line), RAIL.outer(ctx, knots, k + 1, side, hw, lift, line)
+    local ea = {a.x + a.nx * side * hw, a.y + a.ny * side * hw, a.zl + lift}
+    local eb = {b.x + b.nx * side * hw, b.y + b.ny * side * hw, b.zl + lift}
+    local wide = (oa[1] - ea[1]) ^ 2 + (oa[2] - ea[2]) ^ 2 + (ob[1] - eb[1]) ^ 2 + (ob[2] - eb[2]) ^ 2
+    if wide > .01 then ctx.polygon('ballast', {ea, eb, ob, oa}, true) end
+  end
+end
+
+-- the beds of the tracks on the ground (no bridge's): {points, hw}, what a road bridge's piers keep off
+function RAIL.beds(lines)
+  local out = {}
+  for _, line in ipairs(lines) do
+    if line.kind == 'rail' and #(line.points or NONE) >= 2 and not ROADS.bridge(line.tags or NONE) then
+      out[#out + 1] = {points = line.points, hw = RAIL.gauge(line.tags or NONE, false) / 2 + RAIL.shoulder + RAIL.taper}
+    end
+  end
+  return out
+end
+
+-- whether a track's heights shape the ground: solved by the pack (RAIL.solved) and on the
+-- ground (a bridge's stretch is its deck, RAIL.span, as a road bridge does not pull the ground)
+function RAIL.shapesGround(line)
+  return line.kind == 'rail' and RAIL.solved(line) and not ROADS.bridge(line.tags or NONE)
+end
+
+-- The ground-pull segments of the tracks that shape the ground (RAIL.shapesGround), by 50 m bin
+-- as build's segmentBins: a track pulls the DEM to its line as a road does, its bed's width at
+-- its own height: a cutting under a deck, an embankment up to a bridge (build pulled()).
+function RAIL.pullSegments(lines, rect, reach, pullZero)
+  local bins = {}
+  for _, line in ipairs(lines) do
+    local points = line.points or NONE
+    if RAIL.shapesGround(line) then
+      local width = 2 * (RAIL.gauge(line.tags or NONE, false) / 2 + RAIL.shoulder)
+      for index = 1, #points - 1 do
+        local a, b = points[index], points[index + 1]
+        local dx, dy = b[1] - a[1], b[2] - a[2]
+        local length = math.sqrt(dx * dx + dy * dy)
+        local bounds = {math.min(a[1], b[1]), math.min(a[2], b[2]), math.max(a[1], b[1]), math.max(a[2], b[2])}
+        if length > EPS and boundsTouch(rect, bounds, width / 2 + reach) then
+          local segment = {a = a, b = b, dx = dx, dy = dy, len2 = length * length, len = length, width = width, surface = true}
+          local margin = width / 2 + pullZero
+          for by = math.floor((bounds[2] - margin) / 50), math.floor((bounds[4] + margin) / 50) do
+            for bx = math.floor((bounds[1] - margin) / 50), math.floor((bounds[3] + margin) / 50) do
+              local binKey = (bx + 32768) * 65536 + by + 32768
+              local bin = bins[binKey] or {}
+              bins[binKey], bin[#bin + 1] = bin, segment
+            end
+          end
+        end
+      end
+    end
+  end
+  return bins
+end
+
+-- The ground lattice pressed (build's press(x, y, target)) under each track that shapes the
+-- ground, as under a road: every metre along it, across its bed, its taper and half a metre
+-- more, to tune.margin under its line, so the lattice comes nowhere through the sleepers
+-- (RAIL.seat `bed`). Each corner by how far it stands over the bed (pressEven 0): all three by a
+-- sample's whole excess put the ground 2-3 m under a track a short rail bridge crossed (the high
+-- corner was the raised approach's, the low ones the track's own).
+function RAIL.pressBeds(lines, rect, step, tune, press, pause)
+  local even, pressed = tune.pressEven, 0
+  tune.pressEven = 0
+  for _, line in ipairs(lines) do
+    local points = line.points or NONE
+    if RAIL.shapesGround(line) then
+      local hw = RAIL.gauge(line.tags or NONE, false) / 2 + RAIL.shoulder + RAIL.taper + .5
+      for k = 1, #points - 1 do
+        local a, b = points[k], points[k + 1]
+        local dx, dy = b[1] - a[1], b[2] - a[2]
+        local length = math.sqrt(dx * dx + dy * dy)
+        if length > EPS and BOX.segment(rect, a, b, hw + step + 1) then
+          local nx, ny = -dy / length, dx / length
+          local samples = math.ceil(length)
+          for s = 0, samples do
+            local t = s / samples
+            local x, y = a[1] + dx * t, a[2] + dy * t
+            local z = (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t - tune.margin
+            for offset = -hw, hw + .01, hw / math.ceil(hw) do press(x + nx * offset, y + ny * offset, z) end
+            pressed = pressed + 1
+            if pressed % 16 == 0 then pause() end
+          end
+        end
+      end
+    end
+  end
+  tune.pressEven = even
+end
+
+-- whether a deck at z over (x, y), a track's `hw` m each side of it, stands over a lower
+-- carriageway or track (with D.clear of room): no wall, pier or abutment goes there
+function RAIL.over(ctx, x, y, hw, z, line)
+  local D = RAIL.deck
+  local reach = hw + D.wide + D.clear
+  local road = ctx.road(x, y, reach, false)
+  if road and road < z - D.under then return true end
+  return ctx.beside ~= nil and ctx.beside(x, y, reach + hw, line, z - D.under)
+end
+
+-- whether the pack solved the track's heights with the roads (build_country.SOLVED_RAIL): its
+-- points are its line, not the DEM under each vertex
+function RAIL.solved(line)
+  return (line.tags or NONE).e2r_solved == '1'
+end
+
+-- A track's own bridge (a solved track's bridge=yes stretch over no road deck, RAIL.knots
+-- `span`): a concrete deck `depth` m deep and `wide` m past the bed each side under the bed, a
+-- wall `parapet` m over the bed `wall` m thick on each edge, the ends closed, an abutment under
+-- each end and a pier about every `every` m between them where the ground is `low` m under the
+-- soffit, none within `clear` m of a carriageway's edge. Solid: a car under it hits the concrete.
+RAIL.deck = {depth = 1.2, wide = .45, parapet = 1, wall = .3, every = 20, low = 1, clear = 1.5, sink = .5,
+  pier = .6, abutment = 1, ballast = .02, under = 3}
+function RAIL.span(ctx, knots, hw, line)
+  local D, polygon = RAIL.deck, ctx.polygon
+  local W = hw + D.wide
+  -- a side of the deck another track runs beside (a double track's two ways, ~4 m apart): no
+  -- wall or edge there, the two decks are one (30.11, W Layton Ave: each deck's wall stood on
+  -- the other track)
+  local function merged(p, side)
+    return ctx.beside and ctx.beside(p.x + p.nx * side * W, p.y + p.ny * side * W, W + .5, line) or false
+  end
+  local function face(poly, ox, oy, oz, material)
+    -- turned to face (ox, oy, oz): Newell's normal of the polygon
+    local nx, ny, nz = 0, 0, 0
+    for k = 1, #poly do
+      local a, b = poly[k], poly[k % #poly + 1]
+      nx, ny, nz = nx + (a[2] - b[2]) * (a[3] + b[3]), ny + (a[3] - b[3]) * (a[1] + b[1]), nz + (a[1] - b[1]) * (a[2] + b[2])
+    end
+    if nx * ox + ny * oy + nz * oz < 0 then
+      local flipped = {}
+      for k = #poly, 1, -1 do flipped[#flipped + 1] = poly[k] end
+      poly = flipped
+    end
+    polygon(material or 'fence_wall', poly, false)
+  end
+  local function at(p, off, dz) return {p.x + p.nx * off, p.y + p.ny * off, p.zl + dz} end
+  -- the foot of a side or an end: under a bridge its soffit, on an embankment (`wall`) the ground
+  local function foot(p, off)
+    if not p.wall then return at(p, off, -D.depth) end
+    local x, y = p.x + p.nx * off, p.y + p.ny * off
+    return {x, y, math.min(p.zl - D.depth, (ctx.ground(x, y) or p.zl) - D.sink)}
+  end
+  local function unit(p, q)
+    local tx, ty = q.x - p.x, q.y - p.y
+    local l = math.sqrt(tx * tx + ty * ty)
+    if l < EPS then return nil end
+    return tx / l, ty / l
+  end
+  -- an abutment or a pier: a wall across the deck from the ground to its soffit
+  local function wall(p, tx, ty, along)
+    local soffit = p.zl - D.depth
+    local zg = ctx.ground(p.x, p.y)
+    if zg and soffit - zg > .2 then
+      ROADS.box(face, 'fence_wall', p.x, p.y, tx, ty, W, along / 2, zg - D.sink, soffit + .05, ROADS.deck.repeatU)
+    end
+  end
+  local k = 1
+  while k <= #knots do
+    if knots[k].span and not knots[k].gap then
+      local first = k
+      while knots[k + 1] and knots[k + 1].span and not knots[k + 1].gap do k = k + 1 end
+      local last = k
+      local lastPier = knots[first].s
+      for q = first, last - 1 do
+        local a, b = knots[q], knots[q + 1]
+        local tx, ty = unit(a, b)
+        if tx then
+          local nx, ny = -ty, tx
+          face({at(a, -W, D.ballast), at(b, -W, D.ballast), at(b, W, D.ballast), at(a, W, D.ballast)}, 0, 0, 1, 'ballast')
+          if not (a.wall or b.wall) then
+            face({at(a, -W, -D.depth), at(b, -W, -D.depth), at(b, W, -D.depth), at(a, W, -D.depth)}, 0, 0, -1)
+          end
+          for _, side in ipairs({-1, 1}) do
+            local o, i = side * W, side * (W - D.wall)
+            if not (merged(a, side) and merged(b, side)) then
+              face({foot(a, o), foot(b, o), at(b, o, D.parapet), at(a, o, D.parapet)}, nx * side, ny * side, 0)
+              face({at(a, i, 0), at(b, i, 0), at(b, i, D.parapet), at(a, i, D.parapet)}, -nx * side, -ny * side, 0)
+              face({at(a, i, D.parapet), at(b, i, D.parapet), at(b, o, D.parapet), at(a, o, D.parapet)}, 0, 0, 1)
+            end
+          end
+          -- a pier every `every` m, off the roads under the deck
+          if b.s - lastPier >= D.every and q + 1 < last and not b.wall and b.zl - D.depth - (ctx.ground(b.x, b.y) or b.zl) > D.low
+              and not ctx.road(b.x, b.y, D.clear, false) and not RAIL.over(ctx, b.x, b.y, hw, b.zl, line) then
+            wall(b, tx, ty, D.pier)
+            lastPier = b.s
+          end
+        end
+      end
+      -- the ends: closed, on an abutment
+      -- (unit(q, p): out of the deck past its end p)
+      for _, e in ipairs({{first, first + 1}, {last, last - 1}}) do
+        local p, q = knots[e[1]], knots[e[2]]
+        local tx, ty
+        if q and q.span then tx, ty = unit(q, p) end
+        if tx then
+          -- up to the bed only: the track runs on past the end (on the ground, or on to the
+          -- next way's deck or embankment); the walls' ends to their tops
+          face({foot(p, -W), foot(p, W), at(p, W, D.ballast), at(p, -W, D.ballast)}, tx, ty, 0)
+          for _, side in ipairs({-1, 1}) do
+            if not merged(p, side) then
+              local o, i = side * W, side * (W - D.wall)
+              face({at(p, i, D.ballast), at(p, o, D.ballast), at(p, o, D.parapet), at(p, i, D.parapet)}, tx, ty, 0)
+            end
+          end
+          if not p.wall and not RAIL.over(ctx, p.x, p.y, hw, p.zl, line) then wall(p, tx, ty, D.abutment) end
+        end
+      end
+    end
+    k = k + 1
   end
 end
 
@@ -14066,6 +14455,24 @@ function YARD.reserve(bins, a, b, r)
   end
 end
 
+-- (after YARD: a local declared after RAIL's)
+-- What no tree, shrub or lawn square stands on (build's vegetation, RAIL.blocked): each track's
+-- bed and RAIL.clear more, by YARD.reserve's bins. A railway's bed is no road segment, and they
+-- grew on it (30.11, Milwaukee: crowns over the tracks, the bed holed by turf squares).
+function RAIL.reserveBeds(lines, rect, postsoviet)
+  local bins = {}
+  for _, line in ipairs(lines) do
+    local points = line.points or NONE
+    if line.kind == 'rail' and #points >= 2 and BOX.touches(points, rect, 60) then
+      local bed = RAIL.gauge(line.tags or NONE, postsoviet) / 2 + RAIL.shoulder
+      for k = 1, #points - 1 do
+        YARD.reserve(bins, points[k], points[k + 1], bed + RAIL.clear)
+      end
+    end
+  end
+  return bins
+end
+
 -- Playground pieces round their own origin, x along the frame. Returns the radius they reach.
 YARD.kit = {}
 function YARD.kit.swing(mesh, T, h)
@@ -16044,6 +16451,7 @@ local function build(cells, i, j, options)
     end
     pause()
   end
+  tune.railBins = RAIL.pullSegments(lists.lines, rect, reach, tune.pullZero)
   -- the mapped traffic lights of the tile (half-open rect): the flow's junctions run on them (flow.lua)
   if visualRoads then
     nav.signals = {}
@@ -16194,41 +16602,45 @@ local function build(cells, i, j, options)
   local function pulled(x, y)
     local base = demAt(x, y)
     if base == nil then return nil end
-    local nearby = segmentBins[(floor(x / 50) + 32768) * 65536 + floor(y / 50) + 32768] or NONE
+    local binKey = (floor(x / 50) + 32768) * 65536 + floor(y / 50) + 32768
     local sa, sz, pull, near = 0, 0, 0, math.huge
-    for _, segment in ipairs(nearby) do
-      if segment.surface then
-        local a = segment.a
-        local t = math.max(0, math.min(1, ((x - a[1]) * segment.dx + (y - a[2]) * segment.dy) / segment.len2))
-        local px, py = a[1] + t * segment.dx, a[2] + t * segment.dy
-        local d = math.max(0, math.sqrt((x - px) ^ 2 + (y - py) ^ 2) - segment.width / 2)
-        if d < tune.pullZero then
-          local s = math.max(0, math.min(1, (tune.pullZero - d) / span))
-          local w = s * s * (3 - 2 * s)
-          -- seated (tune.near): by the square of the distance, the nearest road nearly alone.
-          -- By the distance itself, a node 5 m from a driveway took half its height from the six
-          -- streets 15-60 m round it: on a hillside of terraced yards (Kyiv, Pryluzhna: 3-5 m
-          -- between neighbouring driveways) the driveway stood on a dike of 2-3 m.
-          local dd = math.max(d, 1)
-          local weight = tune.near and w / (dd * dd) or w / dd
-          local z = (a[3] or 0) + t * ((segment.b[3] or 0) - (a[3] or 0))
-          -- a leaning road's land goes on in its plane to pullFull past the edge (ROADS.FALL),
-          -- less with the pull itself: far from the road the lean is nothing (and two tiles
-          -- that know different stretches of a far road still agree on a node)
-          local fa = segment.fa
-          if fa then
-            local o = ((y - py) * segment.dx - (x - px) * segment.dy) / segment.len
-            local cap = segment.width / 2 + tune.pullFull
-            if o > cap then o = cap elseif o < -cap then o = -cap end
-            z = z + (fa + (segment.fb - fa) * t) * o * w
+    -- the roads, then the solved tracks (tune.railBins): one weighting for both
+    for pass = 1, 2 do
+      local nearby = (pass == 1 and segmentBins or tune.railBins)[binKey] or NONE
+      for _, segment in ipairs(nearby) do
+        if segment.surface then
+          local a = segment.a
+          local t = math.max(0, math.min(1, ((x - a[1]) * segment.dx + (y - a[2]) * segment.dy) / segment.len2))
+          local px, py = a[1] + t * segment.dx, a[2] + t * segment.dy
+          local d = math.max(0, math.sqrt((x - px) ^ 2 + (y - py) ^ 2) - segment.width / 2)
+          if d < tune.pullZero then
+            local s = math.max(0, math.min(1, (tune.pullZero - d) / span))
+            local w = s * s * (3 - 2 * s)
+            -- seated (tune.near): by the square of the distance, the nearest road nearly alone.
+            -- By the distance itself, a node 5 m from a driveway took half its height from the six
+            -- streets 15-60 m round it: on a hillside of terraced yards (Kyiv, Pryluzhna: 3-5 m
+            -- between neighbouring driveways) the driveway stood on a dike of 2-3 m.
+            local dd = math.max(d, 1)
+            local weight = tune.near and w / (dd * dd) or w / dd
+            local z = (a[3] or 0) + t * ((segment.b[3] or 0) - (a[3] or 0))
+            -- a leaning road's land goes on in its plane to pullFull past the edge (ROADS.FALL),
+            -- less with the pull itself: far from the road the lean is nothing (and two tiles
+            -- that know different stretches of a far road still agree on a node)
+            local fa = segment.fa
+            if fa then
+              local o = ((y - py) * segment.dx - (x - px) * segment.dy) / segment.len
+              local cap = segment.width / 2 + tune.pullFull
+              if o > cap then o = cap elseif o < -cap then o = -cap end
+              z = z + (fa + (segment.fb - fa) * t) * o * w
+            end
+            sa, sz = sa + weight, sz + weight * z
+            if w > pull then pull = w end
+            if d < near then near = d end
           end
-          sa, sz = sa + weight, sz + weight * z
-          if w > pull then pull = w end
-          if d < near then near = d end
         end
+        heightOperations = heightOperations + 1
+        if heightOperations % 512 == 0 then pause() end
       end
-      heightOperations = heightOperations + 1
-      if heightOperations % 512 == 0 then pause() end
     end
     -- wet bed is carved under the WaterBlock / River surface so depth fog has volume
     -- (second value: the nearest road edge's distance, -1 on the bed: RELIEF leaves it)
@@ -17364,7 +17776,7 @@ local function build(cells, i, j, options)
     ROADS.unitedDecks({strips = strips, rect = rect, ground = ground, face = face, roads = roads, waterDecks = asphaltBins.waterDecks,
       lift = lift, pause = pause, sidewalk = tune.sidewalk, onOther = onOtherSurface,
       asphaltBins = options.realStyle ~= false and asphaltBins})
-    ROADS.substructure({strips = strips, rect = rect, ground = ground, face = face, pause = pause, sidewalk = tune.sidewalk,
+    ROADS.substructure({strips = strips, tracks = RAIL.beds(lists.lines), rect = rect, ground = ground, face = face, pause = pause, sidewalk = tune.sidewalk,
       lift = lift, asphaltBins = options.realStyle ~= false and asphaltBins})
     ROADS.portals({strips = strips, rect = rect, face = face, pause = pause})
     -- the land is cut out of the tubes: what is drawn from here on (the ground's lattice, the
@@ -17440,7 +17852,7 @@ local function build(cells, i, j, options)
       for _, strip in ipairs(strips) do
         if not ROADS.bridge(strip.tags) or drawn(strip) then far[#far + 1] = strip end
       end
-      ROADS.substructure({strips = far, rect = rect, ground = ground, face = face, pause = pause, sidewalk = tune.sidewalk, lift = lift, far = true})
+      ROADS.substructure({strips = far, tracks = RAIL.beds(lists.lines), rect = rect, ground = ground, face = face, pause = pause, sidewalk = tune.sidewalk, lift = lift, far = true})
     end
   end
   mark('strips')
@@ -18171,6 +18583,7 @@ local function build(cells, i, j, options)
       end
     end
   end
+  RAIL.pressBeds(lists.lines, rect, step, tune, press, pause)
   normalCache = {} -- no more press() calls; covers repeatedly shade shared lattice corners
   -- Ground cover lies on the ground as drawn: cut by lattice cell and diagonal, so each piece is
   -- in one ground triangle and exactly parallel to it. The pressed ground keeps it under the
@@ -20342,6 +20755,7 @@ local function build(cells, i, j, options)
         end
       end
     end
+    BIN.rails = RAIL.reserveBeds(lists.lines, rect, postsoviet)
     for _, blocker in ipairs(blockers) do
       local b = blocker.bounds
       for gx = floor((math.max(b[1], rect[1] - 50) - BIN.blockPad) / 50), floor((math.min(b[3], rect[3] + 50) + BIN.blockPad) / 50) do
@@ -20374,6 +20788,7 @@ local function build(cells, i, j, options)
       pad, wall = pad or 3.5, wall or 0
       if scene.streetReservations and VEG.streetBlocked(scene.streetReservations, x, y) then return true end
       if VEG.streetBlocked(BIN.paths, x, y) then return true end
+      if RAIL.blocked(BIN.rails, x, y, pad) then return true end
       local bin = (floor(x / 50) + 32768) * 65536 + floor(y / 50) + 32768
       local inRect = x >= rect[1] - 50 and x <= rect[3] + 50 and y >= rect[2] - 50 and y <= rect[4] + 50
       local nearby

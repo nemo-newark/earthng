@@ -859,6 +859,22 @@ class GeneratorTests(unittest.TestCase):
         self.assertNotIn(250, crossed)
         self.assertEqual(set(alone) - set(crossed), {250})
 
+    def test_no_pier_stands_on_a_track_under_the_bridge(self):
+        # 30.11, I-94 and Howard Ave over the Milwaukee line: a pier on the rails
+        bridge = {'id': 'b', 'nodes': ['a', 'b'], 'width': 8, 'points': [[0, 250, 8], [500, 250, 8]],
+                  'tags': {'highway': 'trunk', 'bridge': 'yes', 'layer': '1', 'sidewalk': 'no'}}
+        track = {'id': 't', 'kind': 'rail', 'tags': {'railway': 'rail'}, 'points': [[250, 0, 1], [250, 500, 1]]}
+
+        def piers(lines):
+            walls = self.triangles(self.build([{'roads': [bridge], 'lines': lines}])[1], 'e2rf_fence_wall')
+            low = [t for t in walls if min(p[2] for p in t) < 4]
+            return sorted({round(sum(p[0] for p in t) / 3 / 5) * 5 for t in low})
+        alone = piers([])
+        self.assertIn(250, alone)
+        crossed = piers([track])
+        self.assertNotIn(250, crossed)
+        self.assertEqual(set(alone) - set(crossed), {250})
+
     def test_a_deck_high_over_the_ground_gets_long_spans_not_a_wall_of_piers(self):
         # the Golden Gate drew a pier every 25 m, 70 m tall: a fence across the bay
         def piers(length, z):

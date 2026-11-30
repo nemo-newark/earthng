@@ -295,6 +295,28 @@ class RoadSignTests(unittest.TestCase):
         counts = self.counts([road], [{'id': 'x', 'kind': 'level_crossing', 'tags': {}, 'pos': [250, 250, 10]}])
         self.assertEqual(counts['rail'], 2)
 
+    def test_two_tracks_over_a_road_have_one_cross_each_way(self):
+        # 30.11, West Puetz Road: a crossbuck a track, two in a row for each way
+        road = {'id': 'r', 'nodes': ['a', 'b'], 'width': 8, 'tags': {'highway': 'residential'},
+                'points': [[100, 250, 10], [247, 250, 10], [253, 250, 10], [400, 250, 10]]}
+        points = [{'id': f'x{x}', 'kind': 'level_crossing', 'tags': {}, 'pos': [x, 250, 10]} for x in (247, 253)]
+        report = self.h.lua.table()
+        self.h.build([{'roads': [road], 'points': points}], 0, 0, terrainStep=100, maxTrees=0, maxGrass=0,
+                     propSpacing=0, detailReport=report, experimentalDetail=True)
+        self.assertEqual(report.signs['rail'], 2)
+        xs = sorted(e.x for e in report.values() if not isinstance(e, (int, float)) and e['kind'] == 'sign_rail')
+        self.assertEqual(len(xs), 2)
+        self.assertLess(xs[0], 247, 'before the first track driving east')
+        self.assertGreater(xs[1], 253, 'before the first track driving west')
+
+    def test_a_divided_road_over_two_tracks_has_one_cross_a_carriageway(self):
+        ways = [{'id': f'r{y}', 'nodes': [f'a{y}', f'b{y}'], 'width': 4, 'tags': {'highway': 'tertiary', 'oneway': 'yes'},
+                 'points': [[x, y, 10] for x in ((100, 247, 253, 400) if y == 245 else (400, 253, 247, 100))]}
+                for y in (245, 252)]
+        points = [{'id': f'x{x}_{y}', 'kind': 'level_crossing', 'tags': {}, 'pos': [x, y, 10]}
+                  for x in (247, 253) for y in (245, 252)]
+        self.assertEqual(self.counts(ways, points)['rail'], 2)
+
     def test_out_of_town_a_level_crossing_is_warned_of(self):
         road = {'id': 'r', 'nodes': ['a', 'b'], 'width': 8, 'tags': {'highway': 'secondary', 'maxspeed': '90'},
                 'points': [[0, 250, 10], [250, 250, 10], [499, 250, 10]]}

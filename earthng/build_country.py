@@ -208,6 +208,50 @@ def _scenery(store, rect, depth=0):
             for record in _scenery(store, part, depth + 1)]
 
 
+# the tag of a track whose points carry the heights solved with the roads (fast_sources.rail_lines):
+# generator.lua RAIL shapes the ground to it and builds its bridges
+SOLVED_RAIL = 'e2r_solved'
+
+
+def _solved_rail(line, part):
+    """The points of a clipped piece of a track on its solved line: the line's own points between
+    the piece's ends, the ends at the height there. None where the piece does not lie on the line
+    (a ring, a way cut differently)."""
+    pts = np.asarray(line, dtype=float)
+    if len(pts) < 2:
+        return None
+    whole = shapely.LineString(pts[:, :2])
+    coords = np.asarray(part.coords, dtype=float)[:, :2]
+    if whole.distance(shapely.Point(coords[0])) > .05 or whole.distance(shapely.Point(coords[-1])) > .05:
+        return None
+    cum = np.r_[0., np.cumsum(np.linalg.norm(np.diff(pts[:, :2], axis=0), axis=1))]
+    a, b = whole.project(shapely.Point(coords[0])), whole.project(shapely.Point(coords[-1]))
+    if b < a:
+        return None
+    inner = (cum > a + .01) & (cum < b - .01)
+    at = np.r_[a, cum[inner], b]
+    out = np.column_stack([np.interp(at, cum, pts[:, 0]), np.interp(at, cum, pts[:, 1]), np.interp(at, cum, pts[:, 2])])
+    out[0, :2], out[-1, :2] = coords[0], coords[-1]
+    return out.tolist()
+
+
+def _solved_line_of(store, kind, fid):
+    """The solved line of feature fid when it is a track the index solved with the roads
+    (Store.rail_line of its way: a way's feature id is minus its OSM id), else None."""
+    if kind != 'rail' or not getattr(store, 'rail_line', None):
+        return None
+    return store.rail_line(-fid)
+
+
+def _solved_rail_record(solved, ident, kind, tags, part):
+    """The cell's line record of a clipped piece of a solved track (_solved_rail: its points on
+    the solved line, tagged SOLVED_RAIL), or None where it has no solved line or leaves it."""
+    points = _solved_rail(solved, part) if solved else None
+    if not points:
+        return None
+    return {'id': ident, 'kind': kind, 'points': points, 'tags': dict(tags, **{SOLVED_RAIL: '1'})}
+
+
 def compile_cell(store, rect, include=None):
     """Source records with a halo; all XY and Z share the source index's frame."""
     padded = [rect[0]-HALO, rect[1]-HALO, rect[2]+HALO, rect[3]+HALO]
@@ -252,7 +296,12 @@ def compile_cell(store, rect, include=None):
                 cell['buildings'].append(feature)
             else:
                 cell['areas'].append(feature)
+        solved = _solved_line_of(store, kind, fid)
         for n, part in enumerate(_parts(geometry, 'LineString')):
+            record = _solved_rail_record(solved, f'{fid}:{n}', kind, tags, part)
+            if record:
+                cell['lines'].append(record)
+                continue
             cell['lines'].append({'id': f'{fid}:{n}', 'kind': kind,
                                   'points': _xyz(store, part.coords, None, pending), 'tags': tags})
         for n, part in enumerate(_parts(geometry, 'Point')):

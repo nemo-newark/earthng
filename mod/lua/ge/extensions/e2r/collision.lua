@@ -46,9 +46,13 @@ end
 for _, kind in ipairs({'win_pvc', 'win_wood', 'door_house', 'door_garage', 'door_rust', 'chimney', 'pipe', 'ac_unit', 'dish', 'plate', 'glyphs', 'glyphs_dark', 'glyphs_red', 'flags', 'sign_white', 'sign_yellow', 'sign_green', 'sign_blue', 'sign_black', 'lens_dark', 'lens_red', 'lens_yellow', 'lens_green', 'paint_red', 'fascia',
     'footway', 'footway_asphalt', 'trodden', 'ground', 'grass_dry', 'grass_lush', 'earth',
     'paved', 'water', 'glacier', 'bare_rock', 'scree', 'beach', 'wetland', 'orchard', 'vineyard', 'farmland',
-    'meadow', 'heath', 'scrub', 'forest', 'park', 'bare_ground', 'ballast', 'track', 'rail', 'rail_side'}) do
+    'meadow', 'heath', 'scrub', 'forest', 'park', 'bare_ground', 'rail', 'rail_side'}) do
   QUIET.scene['e2rf_' .. kind] = true
 end
+-- A track's bed (e2rf_track) and its ballast (a solved track's skirt and deck top, a station's
+-- ground: generator.lua RAIL) collide: a car drives along the track on its line, not on the
+-- ground pressed under it, nor through a rail bridge's deck. The rails' heads stay only drawn
+-- (15 cm: a wheel along the track caught on them).
 -- a field's crops (generator.lua FIELD), each along x and along y
 local FIELDS = {}
 for _, crop in ipairs({'farmland', 'farmland_wheat', 'farmland_stubble', 'farmland_rows'}) do
