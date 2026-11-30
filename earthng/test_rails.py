@@ -27,9 +27,12 @@ class PackTests(unittest.TestCase):
             with self.subTest(railway=value):
                 self.assertEqual(style.line_kind({'railway': value}), 'rail')
         for tags in ({'railway': 'rail', 'tunnel': 'yes'}, {'railway': 'subway'}, {'railway': 'abandoned'},
-                     {'railway': 'platform'}, {'railway': 'tram', 'covered': 'yes'}, {'railway': 'level_crossing'}):
+                     {'railway': 'platform'}, {'railway': 'level_crossing'}):
             with self.subTest(tags=tags):
                 self.assertIsNone(style.line_kind(tags))
+        # the piece of a track under a road bridge is tagged covered=yes: it stays a track
+        self.assertEqual(style.line_kind({'railway': 'rail', 'covered': 'yes'}), 'rail')
+        self.assertEqual(style.line_kind({'railway': 'tram', 'covered': 'yes'}), 'rail')
         # a track on a bridge reaches the generator: it keeps the part over a road deck
         self.assertEqual(style.line_kind({'railway': 'rail', 'bridge': 'yes'}), 'rail')
 
@@ -435,6 +438,28 @@ class GeneratorTests(unittest.TestCase):
         end = [abs(p[0] - 200) for p in ballast if 119 < p[1] < 121]
         self.assertTrue(end)
         self.assertLessEqual(max(end), hw + .45 + .01, 'no wider than the deck where it meets it')
+
+    def test_a_road_s_verge_stops_at_a_track_s_bed(self):
+        # 30.11: a yard's service road 1.1 m over the C&M line, 5 m off it, laid its 4.5 m verge
+        # across the first rail (Milwaukee, 43.0341, -87.9416)
+        rail, verge = self.g.RAIL, self.g.VERGE
+        hw = 1.435 / 2 + 1.25 + 1.5
+        line = self.solved([[0, 308, 100], [500, 308, 100]])
+        room = rail.vergeRoom(self.table([line]), self.table([0, 0, 500, 500]))
+        self.assertLessEqual(303 + room(250, 303, 0, 1, 4.5), 308 - hw, 'stops before the tapered edge')
+        self.assertGreater(303 + room(250, 303, 0, 1, 4.5), 308 - hw - .3)
+        self.assertEqual(room(250, 303, 0, -1, 4.5), 4.5, 'the side away from the track is as it was')
+        self.assertEqual(room(250, 305, 0, 1, 4.5), rail.verge, 'a road on the taper: the least verge')
+        self.assertEqual(room(250, 307, 0, 1, 4.5), 4.5, 'a road across the track keeps its verge')
+        # ROADS.VERGE.at takes it: the bank ends at the bed, on the ground
+        strip = self.lua.eval('function(room) return {edge = function(k, off, top) return {250, 300 + off, top} end} end')(None)
+        ground = self.lua.eval('function() return 100 end')
+        normal = self.lua.eval('function() return 0, 0, 1 end')
+        far = verge.at(strip, 1, 1, 3, 101.1, ground, normal)
+        self.assertAlmostEqual(far.w, 4.5)
+        near = verge.at(strip, 2, 1, 3, 101.1, ground, normal, room)
+        self.assertLessEqual(near.o[2], 308 - hw)
+        self.assertEqual(near.o[3], 100)
 
     def test_a_car_drives_on_the_bed_and_through_the_rails(self):
         # 30.11: on a solved track's line, over the ground pressed under it, the car met the ground

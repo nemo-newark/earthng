@@ -4850,7 +4850,8 @@ end
 -- edge, the corner on the ground (marked [9] = 1: a clip takes its height from the ground
 -- again), the reach, the height taken up and, on a bank, the break between its two faces. The
 -- chords either side of a point share it, so a point is worked out once.
-function ROADS.VERGE.at(strip, k, sign, outer, top, ground, normal)
+-- room(x, y, ux, uy, w) (RAIL.vergeRoom, or nil) shortens the reach where a track's bed lies in it.
+function ROADS.VERGE.at(strip, k, sign, outer, top, ground, normal, room)
   local V = ROADS.VERGE
   local ends = strip.vergeEnds
   if not ends then ends = {}; strip.vergeEnds = ends end
@@ -4867,6 +4868,10 @@ function ROADS.VERGE.at(strip, k, sign, outer, top, ground, normal)
     w, o = wide, nil
   end
   o = o or strip.edge(k, sign * (outer + w))
+  if room then
+    local short = room(a[1], a[2], (o[1] - a[1]) / w, (o[2] - a[2]) / w, w)
+    if short < w then w, o = short, strip.edge(k, sign * (outer + short)) end
+  end
   o[3], o[9] = ground(o[1], o[2]), 1
   local d = o[3] - a[3]
   e = {a = a, o = o, w = w, d = d, outer = outer, top = top}
@@ -4900,10 +4905,10 @@ end
 -- The quads of the verge beside chord k (points k, k + 1) of a strip, side `sign`: one, or the
 -- berm and the slope of a bank. Corners: the paving's edge at k, outwards at k, outwards at
 -- k + 1, the edge at k + 1. A bank's corners carry their normals at [6..8].
-function ROADS.VERGE.quads(strip, k, sign, outer, top, ground, normal)
+function ROADS.VERGE.quads(strip, k, sign, outer, top, ground, normal, room)
   local V = ROADS.VERGE
-  local p = V.at(strip, k, sign, outer, top, ground, normal)
-  local q = V.at(strip, k + 1, sign, outer, top, ground, normal)
+  local p = V.at(strip, k, sign, outer, top, ground, normal, room)
+  local q = V.at(strip, k + 1, sign, outer, top, ground, normal, room)
   if math.max(math.abs(p.d), math.abs(q.d)) < V.bank or not p.m or not q.m then return {{p.a, p.o, q.o, q.a}} end
   -- the corners with the bank's normals: copies (the plain quad of the next chord is lit as ground)
   local function lit(c, n) return {c[1], c[2], c[3], nil, nil, n[1], n[2], n[3], c[9]} end
@@ -8463,6 +8468,79 @@ function RAIL.pressBeds(lines, rect, step, tune, press, pause)
   tune.pressEven = even
 end
 
+-- How far a road's verge may reach before it comes onto a track's bed: a function
+-- room(x, y, ux, uy, w) of the paving's edge (x, y), the way out (ux, uy) and the reach the verge
+-- wants, giving that reach or less, never under RAIL.verge. A verge falls VERGE.run m a metre
+-- (4.5 m for the 1.1 m a yard's service road stood over the Milwaukee C&M line at 43.0341,
+-- -87.9416) and lay as a grass bank across the bed's first rail; stopped at the bed's tapered
+-- edge (RAIL.beds) it is only steeper. Bins: the tile's beds by 50 m.
+RAIL.verge, RAIL.vergeStep = .3, .25
+function RAIL.vergeRoom(lines, rect)
+  local bins, any = {}, false
+  for _, bed in ipairs(RAIL.beds(lines)) do
+    local ps = bed.points
+    for k = 1, #ps - 1 do
+      local a, b = ps[k], ps[k + 1]
+      local dx, dy = b[1] - a[1], b[2] - a[2]
+      local len2 = dx * dx + dy * dy
+      local reach = bed.hw + ROADS.VERGE.most
+      if len2 > EPS and BOX.segment(rect, a, b, reach + 50) then
+        local s = {a = a, dx = dx, dy = dy, len2 = len2, hw = bed.hw}
+        for by = math.floor((math.min(a[2], b[2]) - reach) / 50), math.floor((math.max(a[2], b[2]) + reach) / 50) do
+          for bx = math.floor((math.min(a[1], b[1]) - reach) / 50), math.floor((math.max(a[1], b[1]) + reach) / 50) do
+            local key = (bx + 32768) * 65536 + by + 32768
+            bins[key] = bins[key] or {}
+            bins[key][#bins[key] + 1] = s
+            any = true
+          end
+        end
+      end
+    end
+  end
+  if not any then return nil end
+  -- within `less` m of a bed's outer edge (its taper's, RAIL.beds)
+  local function onBed(x, y, less)
+    for _, s in ipairs(bins[(math.floor(x / 50) + 32768) * 65536 + math.floor(y / 50) + 32768] or NONE) do
+      local t = math.max(0, math.min(1, ((x - s.a[1]) * s.dx + (y - s.a[2]) * s.dy) / s.len2))
+      local r = s.hw - (less or 0)
+      if (s.a[1] + s.dx * t - x) ^ 2 + (s.a[2] + s.dy * t - y) ^ 2 < r * r then return true end
+    end
+    return false
+  end
+  return function(x, y, ux, uy, w)
+    -- a road across the tracks (its edge on the bed itself): the verge is the crossing's
+    if onBed(x, y, RAIL.taper) then return w end
+    -- a road whose edge is on the bed's taper already: the least verge
+    if onBed(x, y) then return RAIL.verge end
+    local d = RAIL.vergeStep
+    while d <= w + 1e-6 do
+      if onBed(x + ux * d, y + uy * d) then return math.max(RAIL.verge, d - RAIL.vergeStep) end
+      d = d + RAIL.vergeStep
+    end
+    return w
+  end
+end
+
+-- A covered track (covered=yes, not a bridge) through a building: a passage as a road's
+-- tunnel=building_passage gets (BLD.passages' add), its bed's width and `clear` m of room over
+-- the rails. The C&M line ran into the walls of Milwaukee's post office (43.0340, -87.9135) and
+-- out the other side. A track the pack has not solved takes the ground's height (no z).
+RAIL.PASSAGE = {clear = 6.5}
+function RAIL.passages(lines, add)
+  for _, line in ipairs(lines or NONE) do
+    local tags = line.tags or NONE
+    if line.kind == 'rail' and tags.covered and tags.covered ~= 'no' and not ROADS.bridge(tags) then
+      local points = line.points or NONE
+      if not RAIL.solved(line) then
+        local flat = {}
+        for k, p in ipairs(points) do flat[k] = {p[1], p[2]} end
+        points = flat
+      end
+      add(points, 2 * (RAIL.gauge(tags, false) / 2 + RAIL.shoulder), RAIL.PASSAGE.clear)
+    end
+  end
+end
+
 -- whether a deck at z over (x, y), a track's `hw` m each side of it, stands over a lower
 -- carriageway or track (with D.clear of room): no wall, pier or abutment goes there
 function RAIL.over(ctx, x, y, hw, z, line)
@@ -9866,6 +9944,7 @@ function BLD.passages(roads, lines)
       add(line.points or NONE, number(tags.width, 2), A.walk)
     end
   end
+  RAIL.passages(lines, add)
   return out
 end
 
@@ -10015,9 +10094,11 @@ function BLD.archInside(scene, arches, rings, material, base, step)
             local u0, u1 = (along + len * part[1]) / 3, (along + len * part[2]) / 3
             -- the left wall runs with the road, the right one against it: each faces the road
             if sign < 0 then c, d, u0, u1 = d, c, u1, u0 end
-            scene.polygon(material, {{c[1], c[2], bottom, u0, (bottom - base) / 3}, {d[1], d[2], bottom, u1, (bottom - base) / 3},
-              {d[1], d[2], top, u1, (top - base) / 3}, {c[1], c[2], top, u0, (top - base) / 3}}, false)
-            if math.sqrt((d[1] - c[1]) ^ 2 + (d[2] - c[2]) ^ 2) > .4 then ROADS.collisionWall(scene, c, d, bottom, top, step) end
+            if not BLD.sharedSide(arches, arch, c, d) then
+              scene.polygon(material, {{c[1], c[2], bottom, u0, (bottom - base) / 3}, {d[1], d[2], bottom, u1, (bottom - base) / 3},
+                {d[1], d[2], top, u1, (top - base) / 3}, {c[1], c[2], top, u0, (top - base) / 3}}, false)
+              if math.sqrt((d[1] - c[1]) ^ 2 + (d[2] - c[2]) ^ 2) > .4 then ROADS.collisionWall(scene, c, d, bottom, top, step) end
+            end
           end
         end
         -- the ceiling between the two walls, looking down
@@ -10033,6 +10114,28 @@ function BLD.archInside(scene, arches, rings, material, base, step)
       end
     end
   end
+end
+
+-- Whether the side wall c -> d of an arch stands inside another arch's passage: two tracks side
+-- by side through one building (RAIL.passages) share one opening, and the wall between them
+-- would stand on the other track's bed. Its middle within the other's half width of its line.
+function BLD.sharedSide(arches, arch, c, d)
+  local x, y = (c[1] + d[1]) / 2, (c[2] + d[2]) / 2
+  for _, other in ipairs(arches) do
+    if other ~= arch then
+      local line, hw = other.passage.line, other.passage.hw - .05
+      for k = 1, #line - 1 do
+        local p, q = line[k], line[k + 1]
+        local dx, dy = q[1] - p[1], q[2] - p[2]
+        local len2 = dx * dx + dy * dy
+        if len2 > EPS then
+          local t = math.max(0, math.min(1, ((x - p[1]) * dx + (y - p[2]) * dy) / len2))
+          if (p[1] + dx * t - x) ^ 2 + (p[2] + dy * t - y) ^ 2 < hw * hw then return true end
+        end
+      end
+    end
+  end
+  return false
 end
 
 -- The blank material over a lower neighbour: a block's own end wall, bare brick behind plaster,
@@ -16452,6 +16555,7 @@ local function build(cells, i, j, options)
     pause()
   end
   tune.railBins = RAIL.pullSegments(lists.lines, rect, reach, tune.pullZero)
+  tune.vergeRoom = RAIL.vergeRoom(lists.lines, rect)
   -- the mapped traffic lights of the tile (half-open rect): the flow's junctions run on them (flow.lua)
   if visualRoads then
     nav.signals = {}
@@ -18781,7 +18885,7 @@ local function build(cells, i, j, options)
       local verge = item[1]
       if tune.seat ~= 0 then
         -- the seated road's verge, shaped by the ground as it now lies (ROADS.VERGE)
-        local quads = ROADS.VERGE.quads(strip, item.k, item.sign, item.outer, item.top, ground, groundNormal)
+        local quads = ROADS.VERGE.quads(strip, item.k, item.sign, item.outer, item.top, ground, groundNormal, tune.vergeRoom)
         if not distant or vergeWanted(ringBounds(quads)) then
           for _, quad in ipairs(quads) do emit(distant and scene or roads.verges, vergeKind, quad, item[2], true) end
           if kind and item.edge then
@@ -22104,6 +22208,7 @@ M.liftDecks = ROADS.liftDecks
 -- the sign families (signstyle.lua) where require cannot reach them (the tests)
 function M.setSignStyles(styles) SIGNS.styles, SIGNS.style = styles, styles.DEFAULT end
 M.YARD = YARD
+M.RAIL = RAIL
 M.BRANDS = SOLID.BRANDS
 M.PIN = BLD.PIN
 M.PINSITE = BLD.PINSITE

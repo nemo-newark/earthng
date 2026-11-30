@@ -47,13 +47,13 @@ class ArchTests(unittest.TestCase):
             return self.lua.table_from([self.table(v) for v in value])
         return value
 
-    def scene(self, roads, building=BLOCK, **options):
+    def scene(self, roads, building=BLOCK, lines=(), **options):
         options.setdefault('relief', False)
         options.setdefault('land', False)
         options.setdefault('maxTrees', 0)
         options.setdefault('maxGrass', 0)
         options['tune'] = {'lanes': 0, 'crown': 0, 'ruts': 0}
-        cell = {'buildings': [building], 'roads': roads, 'terrain': TERRAIN}
+        cell = {'buildings': [building], 'roads': roads, 'terrain': TERRAIN, 'lines': list(lines)}
         scene = self.generator.build(self.table([cell]), 0, 0, self.table(options))[1]
         drawn, met = [], []
         for item in scene['items'].values():
@@ -115,6 +115,30 @@ class ArchTests(unittest.TestCase):
         self.assertEqual(self.crossings(drawn, up, down), 1)
         ceiling = [tri for tri in drawn if hit(up, down, tri)][0]
         self.assertAlmostEqual(ceiling[0][2], GROUND + 4.3, places=2)
+
+    def test_two_covered_tracks_run_through_a_house_in_one_opening(self):
+        # 30.11: the C&M line under Milwaukee's post office (43.0340, -87.9135) ran into its walls
+        def track(x, **tags):
+            return {'id': f't{x}', 'kind': 'rail', 'points': [[x, 100, GROUND], [x, 300, GROUND]],
+                    'tags': {'railway': 'rail', **tags}}
+        covered = [track(197.75, covered='yes'), track(202.25, covered='yes')]
+        drawn, met = self.scene([], lines=covered)
+        for x in (196.5, 197.75, 200, 202.25, 203.5):
+            for z in (GROUND + .5, GROUND + 4, GROUND + 6):
+                a, b = (x, 150, z), (x, 250, z)
+                self.assertEqual(self.crossings(met, a, b), 0, (x, z))
+                self.assertEqual(self.crossings(drawn, a, b), 0, (x, z))
+        # across both tracks under the house: the passage's two outer walls, none between them
+        a, b = (185, 200, GROUND + 2), (215, 200, GROUND + 2)
+        self.assertEqual(self.crossings(met, a, b), 2)
+        # the ceiling 6.5 m over the rails
+        up, down = (200, 203.1, GROUND + .5), (200, 203.1, GROUND + 14)
+        ceiling = [tri for tri in drawn if hit(up, down, tri)]
+        self.assertTrue(ceiling)
+        self.assertAlmostEqual(min(c[2] for tri in ceiling for c in tri), GROUND + 6.5, delta=.1)
+        # a track that is not covered goes on into the wall as before
+        _, met = self.scene([], lines=[track(200)])
+        self.assertEqual(self.crossings(met, (200, 150, GROUND + 2), (200, 250, GROUND + 2)), 2)
 
     def test_a_wall_along_the_passage_and_a_low_shed_keep_their_walls(self):
         # a way along the house's long wall, a metre inside it: no wall is square to it but the ends

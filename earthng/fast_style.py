@@ -620,7 +620,8 @@ UNPAVED = {'unpaved', 'dirt', 'ground', 'earth', 'grass', 'sand', 'gravel', 'fin
 # metro (railway=subway) runs in tunnels nearly everywhere.
 RAILS = ('rail', 'light_rail', 'tram', 'narrow_gauge')
 # the tags of a track the generator reads: the rest (names, operators, voltages) only grow the pack
-RAIL_TAGS = ('railway', 'gauge', 'usage', 'service', 'electrified', 'embedded', 'bridge', 'layer')
+# covered: a track through a building gets its passage (generator RAIL.passages)
+RAIL_TAGS = ('railway', 'gauge', 'usage', 'service', 'electrified', 'embedded', 'bridge', 'layer', 'covered')
 
 
 def rail_tags(tags):
@@ -634,8 +635,9 @@ def line_kind(tags):
     fixes the DEM with (never drawn), else None."""
     if tags.get('natural') == 'coastline':
         return 'coastline'
-    if (tags.get('railway') in RAILS and tags.get('tunnel') in (None, 'no') and tags.get('covered') in (None, 'no')
-            and tags.get('area') != 'yes'):
+    # a covered track stays: OSM tags the piece of a track under a road bridge covered=yes
+    # (Milwaukee's lines under I-94 and Canal Street), and leaving it out cut the track there
+    if (tags.get('railway') in RAILS and tags.get('tunnel') in (None, 'no') and tags.get('area') != 'yes'):
         return 'rail'
     if tags.get('man_made') == 'gantry':
         return 'gantry'

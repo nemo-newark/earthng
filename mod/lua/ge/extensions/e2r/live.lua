@@ -99,8 +99,8 @@ end
 
 local function lineKind(tags)
   if tags.natural == 'coastline' then return 'coastline' end
-  if RAILS[tags.railway] and (tags.tunnel == nil or tags.tunnel == 'no') and (tags.covered == nil or tags.covered == 'no')
-      and tags.area ~= 'yes' then
+  -- a covered track (under a road bridge) stays, as fast_style.line_kind
+  if RAILS[tags.railway] and (tags.tunnel == nil or tags.tunnel == 'no') and tags.area ~= 'yes' then
     return 'rail'
   end
   local h = tags.highway
