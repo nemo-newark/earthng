@@ -1056,6 +1056,34 @@ class GeneratorTests(unittest.TestCase):
         drive = [t for material in ('e2rf_road', 'e2rf_road_major', 'e2rf_road_worn') for t in self.triangles(scene, material)]
         self.assertAlmostEqual(self.surface_at(drive, 250, 250), floor, delta=.05)
 
+    def test_a_tube_strip_needs_only_its_fields(self):
+        # ROADS.portals and ROADS.bore are handed strips that are not a road's (the tracks' tubes,
+        # RAIL.tubes): they read the fields ROADS.TUBE_STRIP lists and nothing else
+        strict = self.lua.eval('''function(fields)
+          local listed = {}
+          for _, name in ipairs(fields) do listed[name] = true end
+          local pts = {{170, 250, 20}, {190, 250, 20}, {210, 250, 20}}
+          local strip = {tags = {tunnel = 'yes'}, points = pts, hw = 4, dist = {0, 20, 40}, road = {nodes = {'a', 'b'}},
+            material = 'ballast', head = 6.5,
+            edge = function(k, off, dz) return {pts[k][1], pts[k][2] + off, pts[k][3] + (dz or 0)} end}
+          for name in pairs(strip) do assert(listed[name], 'a field the test gives is not listed: ' .. name) end
+          return setmetatable(strip, {__index = function(_, name) error('a tube strip has no ' .. tostring(name)) end})
+        end''')
+        strip = strict(self.generator.TUBE_STRIP)
+        record = self.lua.eval('''function(faces)
+          return function(poly, nx, ny, nz, material) faces[#faces + 1] = {poly = poly, material = material} end
+        end''')
+        got = self.lua.table_from([])
+        self.generator.portals(self.lua.table_from({'strips': self.lua.table_from([strip]), 'rect': self.lua.table_from([0, 0, 500, 500]),
+                                                    'face': record(got)}))
+        tops = [max(p[3] for p in f.poly.values()) for f in got.values()]
+        self.assertTrue(tops, 'a tube, its floor and its portals')
+        self.assertAlmostEqual(max(z for z in tops if z < 20 + 6.5 + .3), 20 + 6.5, delta=.01, msg='as high as its head')
+        self.assertTrue([f for f in got.values() if f.material == 'ballast'], 'its floor of its material')
+        cut, within = self.generator.bore(self.lua.table_from([strict(self.generator.TUBE_STRIP)]))
+        self.assertIsNotNone(cut)
+        self.assertTrue(within(190, 250, 25))
+
     def test_a_wall_over_a_tunnel_keeps_out_of_its_tube(self):
         # 30.11: a wall mapped over the UP line's tunnel by its mouth (Wauwatosa, 43.0339,
         # -88.0469), beside the track but over the tube's edge, where the ground lies lower than
