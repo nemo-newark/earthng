@@ -5359,10 +5359,15 @@ end
 -- Guard rails on high embankments of main roads the road register does not cover (no
 -- e2r:rails=register): where the road stands `height` m over the raw DEM `probe` m out from its
 -- edge for at least `run` m, a rail `rail.offset` m off the edge (sidewalk included). A rail
--- stops `clear` m short of any other road (a slip road, a junction). ctx: strips, rect, dem(x, y),
--- crowded(x, y, road), face, sidewalk, pause, approached (ROADS.substructure's: a road end with an
--- approach rail on that side; there this rail starts where that one ends, 4.12: both drew the same
--- 40 m, two rails in one place and two sets of breakaway sections).
+-- stops `clear` m short of any other road (a slip road, a junction). A road beside a tunnel stands
+-- over the tube's roof, not a drop: where the ground at the probe or at the rail's own foot lies
+-- inside a tube (inTube, ROADS.bore's within) no rail; the raw DEM has a cutting the tube fills, and
+-- the rail's posts stood down into the tube across the tracks (Mayfair Road over the UP line's
+-- tunnel, Wauwatosa, 43.0339, -88.0469: the tube under the rail, the probe past its far side).
+-- ctx: strips, rect, dem(x, y), crowded(x, y, road), inTube, face, sidewalk, pause, approached
+-- (ROADS.substructure's: a road end with an approach rail on that side; there this rail starts where
+-- that one ends, 4.12: both drew the same 40 m, two rails in one place and two sets of breakaway
+-- sections).
 ROADS.embankment = {height = 3, probe = 8, run = 30, step = 4, clear = 1}
 -- the point `offset` m out on side `sign`, `t` along chord k (4.12: not a closure made at every
 -- 4 m step, bytecode FNEW, which the game's JIT does not compile)
@@ -5403,6 +5408,8 @@ function ROADS.embankmentRails(ctx)
           local below = ctx.dem(probe[1], probe[2])      -- nil off every source grid
           local high = below ~= nil and z - below >= shape.height and not ROADS.medianPaved(strip, k, sign)
             and not ctx.crowded(p[1], p[2], strip.road, shape.clear)
+            and not (ctx.inTube and (ctx.inTube(probe[1], probe[2], below, 0)
+              or ctx.inTube(p[1], p[2], ctx.dem(p[1], p[2]) or below, 0)))
           if high then
             if not path then path, from = {}, s end
             path[#path + 1] = p
@@ -21893,6 +21900,7 @@ local function build(cells, i, j, options)
     end
     ROADS.embankmentRails({strips = strips, rect = rect, dem = #terrain > 0 and demAt or nil, face = face, pause = pause, sidewalk = tune.sidewalk,
       section = scene.railSection, approached = approached,
+      inTube = ROADS.tubeAt,
       crowded = function(x, y, road, clear)
         for _, segment in ipairs(segmentBins[(floor(x / 50) + 32768) * 65536 + floor(y / 50) + 32768] or NONE) do
           if segment.road ~= road then
