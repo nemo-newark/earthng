@@ -284,7 +284,6 @@ impl Rules {
             return Some("coastline");
         }
         if within(t.get("railway"), &self.rails)
-            && none_or_no(t.get("tunnel"))
             && t.get("area") != Some("yes")
         {
             return Some("rail");

@@ -8197,7 +8197,8 @@ function RAIL.lay(ctx, lines)
   end
   for _, line in ipairs(lines) do
     local pts = line.points or NONE
-    if line.kind == 'rail' and #pts >= 2 and BOX.touches(pts, ctx.rect, 4) then
+    -- a tunnel the pack did not solve has no height under the ground: it stays off the map
+    if line.kind == 'rail' and #pts >= 2 and BOX.touches(pts, ctx.rect, 4) and (RAIL.solved(line) or not RAIL.tunnel(line)) then
       RAIL.track(ctx, line)
       ctx.pause()
     end
@@ -8389,7 +8390,7 @@ end
 function RAIL.beds(lines)
   local out = {}
   for _, line in ipairs(lines) do
-    if line.kind == 'rail' and #(line.points or NONE) >= 2 and not ROADS.bridge(line.tags or NONE) then
+    if line.kind == 'rail' and #(line.points or NONE) >= 2 and not ROADS.bridge(line.tags or NONE) and not RAIL.tunnel(line) then
       out[#out + 1] = {points = line.points, hw = RAIL.gauge(line.tags or NONE, false) / 2 + RAIL.shoulder + RAIL.taper}
     end
   end
@@ -8399,7 +8400,13 @@ end
 -- whether a track's heights shape the ground: solved by the pack (RAIL.solved) and on the
 -- ground (a bridge's stretch is its deck, RAIL.span, as a road bridge does not pull the ground)
 function RAIL.shapesGround(line)
-  return line.kind == 'rail' and RAIL.solved(line) and not ROADS.bridge(line.tags or NONE)
+  return line.kind == 'rail' and RAIL.solved(line) and not ROADS.bridge(line.tags or NONE) and not RAIL.tunnel(line)
+end
+
+-- whether a track runs in a tunnel (ROADS.tunnel's tags): under the ground, in its tube
+-- (RAIL.tubes), so it neither shapes the ground nor keeps a road's verge or a tree off it
+function RAIL.tunnel(line)
+  return line.kind == 'rail' and ROADS.tunnel(line.tags or NONE)
 end
 
 -- The ground-pull segments of the tracks that shape the ground (RAIL.shapesGround), by 50 m bin
@@ -8539,6 +8546,101 @@ function RAIL.passages(lines, add)
       add(points, 2 * (RAIL.gauge(tags, false) / 2 + RAIL.shoulder), RAIL.PASSAGE.clear)
     end
   end
+end
+
+-- The tubes of the tracks in a tunnel (RAIL.tunnel, solved): strips as ROADS.portals and
+-- ROADS.bore take a road's (points, hw, edge(k, offset, dz), dist, tags, road.nodes, head), so a
+-- track's tunnel gets a road tunnel's tube, portals and cut in the ground, RAIL.PASSAGE.clear
+-- high. Tracks side by side (within RAIL.TUBE.mate m of a line over RAIL.TUBE.share of its
+-- points) share one tube round both beds: a tube each stood its inner wall on the other's rails.
+-- The UP line under Mayfair Road and Bluemound Road, Wauwatosa (43.0358, -88.0474), stopped at
+-- both mouths of its 290 m tunnel.
+RAIL.TUBE = {mate = 9, share = .8}
+function RAIL.tubes(lines, rect)
+  local tunnels = {}
+  for _, line in ipairs(lines or NONE) do
+    if RAIL.tunnel(line) and RAIL.solved(line) and #(line.points or NONE) >= 2 and BOX.touches(line.points, rect, 60) then
+      tunnels[#tunnels + 1] = line
+    end
+  end
+  if #tunnels == 0 then return nil end
+  local function length(pts)
+    local s = 0
+    for k = 2, #pts do s = s + math.sqrt((pts[k][1] - pts[k - 1][1]) ^ 2 + (pts[k][2] - pts[k - 1][2]) ^ 2) end
+    return s
+  end
+  -- the unit normal (left) at each vertex of pts: the mean of its segments'
+  local function normals(pts)
+    local out = {}
+    for k = 1, #pts do
+      local a, b = pts[math.max(1, k - 1)], pts[math.min(#pts, k + 1)]
+      local dx, dy = b[1] - a[1], b[2] - a[2]
+      local l = math.max(EPS, math.sqrt(dx * dx + dy * dy))
+      out[k] = {-dy / l, dx / l}
+    end
+    return out
+  end
+  -- the signed offset of line other from pts along the normals, its mean over the vertices it
+  -- lies within `mate` m of; nil when that is under `share` of them
+  local function offset(pts, ns, other)
+    local sum, count = 0, 0
+    for k, p in ipairs(pts) do
+      local best
+      local op = other.points
+      for m = 1, #op - 1 do
+        local a, b = op[m], op[m + 1]
+        local dx, dy = b[1] - a[1], b[2] - a[2]
+        local len2 = math.max(EPS, dx * dx + dy * dy)
+        local t = math.max(0, math.min(1, ((p[1] - a[1]) * dx + (p[2] - a[2]) * dy) / len2))
+        local vx, vy = a[1] + dx * t - p[1], a[2] + dy * t - p[2]
+        local d = math.sqrt(vx * vx + vy * vy)
+        if d < RAIL.TUBE.mate and (not best or d < math.abs(best)) then best = vx * ns[k][1] + vy * ns[k][2] end
+      end
+      if best then sum, count = sum + best, count + 1 end
+    end
+    if count < RAIL.TUBE.share * #pts then return nil end
+    return sum / count
+  end
+  table.sort(tunnels, function(a, b) return length(a.points) > length(b.points) end)
+  local taken, out = {}, {}
+  for _, line in ipairs(tunnels) do
+    if not taken[line] then
+      taken[line] = true
+      local pts, ns = line.points, normals(line.points)
+      local bed = RAIL.gauge(line.tags or NONE, false) / 2 + RAIL.shoulder + RAIL.taper
+      local lo, hi = 0, 0
+      for _, other in ipairs(tunnels) do
+        if not taken[other] then
+          local o = offset(pts, ns, other)
+          if o then taken[other], lo, hi = true, math.min(lo, o), math.max(hi, o) end
+        end
+      end
+      local shift = (lo + hi) / 2
+      local centre, dist = {}, {0}
+      for k, p in ipairs(pts) do
+        centre[k] = {p[1] + ns[k][1] * shift, p[2] + ns[k][2] * shift, p[3] or 0}
+        if k > 1 then dist[k] = dist[k - 1] + math.sqrt((p[1] - pts[k - 1][1]) ^ 2 + (p[2] - pts[k - 1][2]) ^ 2) end
+      end
+      local function key(p) return string.format('rail:%.1f:%.1f', p[1], p[2]) end
+      out[#out + 1] = {points = centre, hw = (hi - lo) / 2 + bed, head = RAIL.PASSAGE.clear, dist = dist,
+        tags = {railway = 'rail', tunnel = 'yes'}, material = 'ballast', road = {nodes = {key(pts[1]), key(pts[#pts])}},
+        edge = function(k, off, dz)
+          local c, n = centre[k], ns[k]
+          return {c[1] + n[1] * off, c[2] + n[2] * off, c[3] + (dz or 0)}
+        end}
+    end
+  end
+  return out
+end
+
+-- The road strips and the tracks' tubes (RAIL.tubes) in one list, for ROADS.portals and ROADS.bore.
+function RAIL.withTubes(strips, lines, rect)
+  local tubes = RAIL.tubes(lines, rect)
+  if not tubes then return strips end
+  local all = {}
+  for _, strip in ipairs(strips) do all[#all + 1] = strip end
+  for _, tube in ipairs(tubes) do all[#all + 1] = tube end
+  return all
 end
 
 -- whether a deck at z over (x, y), a track's `hw` m each side of it, stands over a lower
@@ -14566,7 +14668,7 @@ function RAIL.reserveBeds(lines, rect, postsoviet)
   local bins = {}
   for _, line in ipairs(lines) do
     local points = line.points or NONE
-    if line.kind == 'rail' and #points >= 2 and BOX.touches(points, rect, 60) then
+    if line.kind == 'rail' and #points >= 2 and BOX.touches(points, rect, 60) and not RAIL.tunnel(line) then
       local bed = RAIL.gauge(line.tags or NONE, postsoviet) / 2 + RAIL.shoulder
       for k = 1, #points - 1 do
         YARD.reserve(bins, points[k], points[k + 1], bed + RAIL.clear)
@@ -17882,11 +17984,12 @@ local function build(cells, i, j, options)
       asphaltBins = options.realStyle ~= false and asphaltBins})
     ROADS.substructure({strips = strips, tracks = RAIL.beds(lists.lines), rect = rect, ground = ground, face = face, pause = pause, sidewalk = tune.sidewalk,
       lift = lift, asphaltBins = options.realStyle ~= false and asphaltBins})
-    ROADS.portals({strips = strips, rect = rect, face = face, pause = pause})
+    tune.tubes = RAIL.withTubes(strips, lists.lines, rect)
+    ROADS.portals({strips = tune.tubes, rect = rect, face = face, pause = pause})
     -- the land is cut out of the tubes: what is drawn from here on (the ground's lattice, the
     -- verges, the covers and the collision's ground)
     do
-      local cut, within = ROADS.bore(strips)
+      local cut, within = ROADS.bore(tune.tubes)
       ROADS.tubeAt = within
       if cut then
         roads.hooks.bore, roads.verges.hooks.bore = ROADS.boreKinds(cut), ROADS.boreKinds(cut)

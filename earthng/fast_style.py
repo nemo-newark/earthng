@@ -620,8 +620,9 @@ UNPAVED = {'unpaved', 'dirt', 'ground', 'earth', 'grass', 'sand', 'gravel', 'fin
 # metro (railway=subway) runs in tunnels nearly everywhere.
 RAILS = ('rail', 'light_rail', 'tram', 'narrow_gauge')
 # the tags of a track the generator reads: the rest (names, operators, voltages) only grow the pack
-# covered: a track through a building gets its passage (generator RAIL.passages)
-RAIL_TAGS = ('railway', 'gauge', 'usage', 'service', 'electrified', 'embedded', 'bridge', 'layer', 'covered')
+# covered: a track through a building gets its passage (generator RAIL.passages); tunnel: its
+# tube (RAIL.tubes) and its height solved under the ground (fast_profile)
+RAIL_TAGS = ('railway', 'gauge', 'usage', 'service', 'electrified', 'embedded', 'bridge', 'layer', 'covered', 'tunnel')
 
 
 def rail_tags(tags):
@@ -636,8 +637,10 @@ def line_kind(tags):
     if tags.get('natural') == 'coastline':
         return 'coastline'
     # a covered track stays: OSM tags the piece of a track under a road bridge covered=yes
-    # (Milwaukee's lines under I-94 and Canal Street), and leaving it out cut the track there
-    if (tags.get('railway') in RAILS and tags.get('tunnel') in (None, 'no') and tags.get('area') != 'yes'):
+    # (Milwaukee's lines under I-94 and Canal Street), and leaving it out cut the track there.
+    # A tunnel stays too: the pack solves it under the ground and the generator draws its tube
+    # (RAIL.tubes); one it has no height for (an unsolved pack, live.lua) stays off the map there
+    if tags.get('railway') in RAILS and tags.get('area') != 'yes':
         return 'rail'
     if tags.get('man_made') == 'gantry':
         return 'gantry'

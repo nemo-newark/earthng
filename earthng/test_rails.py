@@ -22,11 +22,14 @@ RAIL_LIFT = .05
 
 
 class PackTests(unittest.TestCase):
-    def test_tracks_are_lines_and_tunnels_stay_off(self):
+    def test_tracks_are_lines_and_tunnels_stay(self):
         for value in style.RAILS:
             with self.subTest(railway=value):
                 self.assertEqual(style.line_kind({'railway': value}), 'rail')
-        for tags in ({'railway': 'rail', 'tunnel': 'yes'}, {'railway': 'subway'}, {'railway': 'abandoned'},
+        # a tunnel stays a track, with its tag: the pack solves it under the ground (fast_profile)
+        self.assertEqual(style.line_kind({'railway': 'rail', 'tunnel': 'yes'}), 'rail')
+        self.assertEqual(style.rail_tags({'railway': 'rail', 'tunnel': 'yes', 'layer': '-1'})['tunnel'], 'yes')
+        for tags in ({'railway': 'subway'}, {'railway': 'abandoned'},
                      {'railway': 'platform'}, {'railway': 'level_crossing'}):
             with self.subTest(tags=tags):
                 self.assertIsNone(style.line_kind(tags))
@@ -126,6 +129,48 @@ class SolveTests(unittest.TestCase):
         for k in (0, 2):
             s, h = np.asarray(p[k][0]), np.asarray(p[k][1])
             self.assertLess(np.max(np.abs(np.diff(h) / np.maximum(np.diff(s), .5))), fast_profile.RAIL_GRADE + .01)
+
+    def test_a_track_s_tunnel_lies_a_train_s_height_under_the_street(self):
+        # 30.11: the UP line's 290 m tunnel under Mayfair Road, Wauwatosa (43.0358, -88.0474)
+        flat = lambda q: np.full(len(q), 100.)
+        rail = [{'id': 1, 'tags': {'railway': 'rail'}, 'xy': _line(0, -800, 0, -150, 50), 'nodes': [-1, -2], 'width': 4},
+                {'id': 2, 'tags': {'railway': 'rail', 'tunnel': 'yes', 'layer': '-1'}, 'xy': _line(0, -150, 0, 150, 10),
+                 'nodes': [-2, -3], 'width': 4},
+                {'id': 3, 'tags': {'railway': 'rail'}, 'xy': _line(0, 150, 0, 800, 50), 'nodes': [-3, -4], 'width': 4}]
+        road = [{'id': 4, 'tags': {'highway': 'primary'}, 'xy': _line(-400, 0, 400, 0, 40), 'nodes': [5, 6], 'width': 12}]
+        p, _ = fast_profile.solve(rail + road, flat)
+        street, floor = self.height(p[3], 400), self.height(p[1], 150)
+        self.assertGreaterEqual(street - floor, fast_profile.RAIL_UNDERPASS - .15)
+        self.assertAlmostEqual(street, 100, delta=.3, msg='the street stays where it is')
+        # a road's short underpass keeps a road's depth (a long one dives deeper on its own)
+        short = [dict(seg, tags={'highway': 'primary', **{k: v for k, v in seg['tags'].items() if k != 'railway'}},
+                      nodes=[-n for n in seg['nodes']]) for seg in rail]
+        short[0]['xy'], short[1]['xy'], short[2]['xy'] = _line(0, -800, 0, -25, 50), _line(0, -25, 0, 25, 10), _line(0, 25, 0, 800, 50)
+        q, _ = fast_profile.solve(short + road, flat)
+        self.assertAlmostEqual(self.height(q[3], 400) - self.height(q[1], 25), fast_profile.UNDERPASS, delta=.15)
+
+    def test_a_street_along_over_a_track_s_tunnel_keeps_it_deep(self):
+        # 30.11: the UP line's tunnel runs along under Mayfair Road's east side (Wauwatosa,
+        # 43.0336, -88.0469); only a crossing street asked a depth of it, and its roof stood
+        # through the road
+        flat = lambda q: np.full(len(q), 100.)
+        rail = [{'id': 1, 'tags': {'railway': 'rail'}, 'xy': _line(0, -800, 0, -150, 50), 'nodes': [-1, -2], 'width': 4},
+                {'id': 2, 'tags': {'railway': 'rail', 'tunnel': 'yes', 'layer': '-1'}, 'xy': _line(0, -150, 0, 150, 10),
+                 'nodes': [-2, -3], 'width': 4},
+                {'id': 3, 'tags': {'railway': 'rail'}, 'xy': _line(0, 150, 0, 800, 50), 'nodes': [-3, -4], 'width': 4}]
+        # its carriageway's edge 2 m over the tube's side
+        road = [{'id': 4, 'tags': {'highway': 'primary'}, 'xy': _line(-12, -400, -12, 400, 40), 'nodes': [5, 6], 'width': 18}]
+        p, _ = fast_profile.solve(rail + road, flat)
+        self.assertAlmostEqual(self.height(p[3], 400), 100, delta=.3, msg='the street stays where it is')
+        tunnel = np.asarray(p[1][1])
+        self.assertGreaterEqual(100 - tunnel.max(), fast_profile.RAIL_UNDERPASS - .15)
+        for k in (0, 2):
+            s, h = np.asarray(p[k][0]), np.asarray(p[k][1])
+            self.assertLess(np.max(np.abs(np.diff(h) / np.maximum(np.diff(s), .5))), fast_profile.RAIL_GRADE + .01)
+        # a street farther off than the tube reaches asks nothing of it
+        far = [dict(road[0], xy=_line(-30, -400, -30, 400, 40))]
+        q, _ = fast_profile.solve(rail + far, flat)
+        self.assertLess(100 - max(q[1][1]), fast_profile.RAIL_UNDERPASS - 1)
 
     def test_a_level_crossing_is_one_height_with_its_street(self):
         slope = lambda q: 100 + .02 * np.asarray(q)[:, 0] + .03 * np.asarray(q)[:, 1]
@@ -460,6 +505,61 @@ class GeneratorTests(unittest.TestCase):
         near = verge.at(strip, 2, 1, 3, 101.1, ground, normal, room)
         self.assertLessEqual(near.o[2], 308 - hw)
         self.assertEqual(near.o[3], 100)
+
+    def tris(self, layers, prefixes):
+        out = []
+        for layer in layers:
+            for item in layer['items'].values():
+                for mesh in (item.meshes or self.lua.table()).values():
+                    if str(mesh.material).startswith(prefixes):
+                        corners = [mesh.verts[mesh.faces[k].v + 1] for k in range(1, len(mesh.faces) + 1)]
+                        corners = [(c.x + item.pos[1], c.y + item.pos[2], c.z + item.pos[3]) for c in corners]
+                        out += [tuple(corners[k:k + 3]) for k in range(0, len(corners) - 2, 3)]
+        return out
+
+    @staticmethod
+    def crossings(tris, orig, dest):
+        from test_arches import hit
+        return sum(1 for tri in tris if hit(orig, dest, tri))
+
+    def test_two_tracks_in_a_tunnel_share_one_tube_under_the_ground(self):
+        # 30.11: the UP line under Mayfair Road, Wauwatosa (43.0358, -88.0474), stopped at both mouths
+        lines = [self.solved([[x, 100, 92], [x, 400, 92]], f't{x}', tunnel='yes', layer='-1') for x in (248, 252.5)]
+        layers = self.flat(lines)
+        rails = self.corners(layers, 'e2rf_rail')
+        self.assertTrue([p for p in rails if 150 < p[1] < 350], 'the rails run on in the tunnel')
+        wall = self.tris(layers, ('e2rf_fence_wall',))
+        ground = self.tris(layers, ('e2rf_col_ground',))
+        for x in (248, 250.25, 252.5):
+            for z in (93.5, 96.5):
+                self.assertEqual(self.crossings(wall, (x, 150, z), (x, 350, z)), 0, (x, z))
+            # nothing of the ground in the tube over the rails, its roof RAIL.PASSAGE.clear over them
+            self.assertEqual(self.crossings(ground, (x, 250, 92.5), (x, 250, 98.3)), 0, x)
+            roof = [min(c[2] for c in tri) for tri in wall if self.crossings([tri], (x, 250, 92.5), (x, 250, 99.5))]
+            self.assertTrue(roof, x)
+            self.assertAlmostEqual(min(roof), 92 + 6.5, delta=.1)
+        # across both tracks: the tube's two walls (inside and outside face each), none between them
+        self.assertEqual(self.crossings(wall, (235, 250, 94), (265, 250, 94)), 4)
+        # a tunnel the pack has not solved stays off the map
+        bare = self.track([(250, 100), (250, 400)], {'railway': 'rail', 'tunnel': 'yes'})
+        self.assertFalse(self.corners(self.flat([bare]), 'e2rf_rail'))
+
+    def test_a_road_over_a_track_s_tunnel_puts_no_guard_rail_into_its_tube(self):
+        # 30.11: Mayfair Road over the UP line's tunnel (Wauwatosa, 43.0339, -88.0469): the road's
+        # embankment rail (ROADS.embankmentRails) stood over the tube, its posts down across the
+        # tracks; the tube lies under the rail and the probe 8 m out looks past its far side
+        n = 51
+        h = lambda x: 20 + 10 * min(1., max(0., (x - 150) / 50.))         # a cutting, then a hill
+        terrain = {'rect': [0, 0, 500, 500], 'nx': n, 'ny': n, 'heights': [h(i * 10.) for j in range(n) for i in range(n)]}
+        road = {'id': 'r', 'nodes': ['a', 'b'], 'width': 6, 'points': [[0, 250, 24], [500, 250, 24]],
+                'tags': {'highway': 'trunk_link', 'oneway': 'yes', 'sidewalk': 'no'}}
+        tunnel = self.solved([[100, 255, 17], [500, 255, 17]], 'tt', tunnel='yes', layer='-1')
+        layers = self.g.build(self.table([{'lines': [tunnel], 'roads': [road], 'terrain': terrain}]), 0, 0,
+                              self.table({'terrainStep': 25, 'maxTrees': 0, 'relief': False, 'tune': {'lanes': 0}}))[:2]
+        metal = self.tris(layers, ('e2rf_clad_metal',))
+        side = lambda lo, hi: [c for t in metal for c in t if lo < c[1] - 250 < hi and 110 < c[0] < 140]
+        self.assertFalse(side(2, 5), 'none over the tube')
+        self.assertTrue(side(-5, -2), 'the other side, over the cutting, keeps its rail')
 
     def test_a_car_drives_on_the_bed_and_through_the_rails(self):
         # 30.11: on a solved track's line, over the ground pressed under it, the car met the ground

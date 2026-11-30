@@ -65,6 +65,12 @@ UNDERPASS = 6.
 # How far a road tunnel's tube reaches past its carriageway each side: generator ROADS.portal's
 # side (0.6 m) and shell (0.4 m).
 TUBE_SIDE = 1.
+# A track's tunnel under a street: generator RAIL.PASSAGE.clear (6.5 m, a train's height) and
+# the same 0.8 m of roof and ground over it as a road's.
+RAIL_UNDERPASS = 7.3
+# How far a track's tunnel reaches each side of its line: generator RAIL.tubes' bed and taper
+# (3.5 m), ROADS.portal's side (0.6) and shell (0.4).
+RAIL_TUBE_REACH = 4.5
 # Steepest grade the solve may make by class, where the ground itself is gentler. The clearance
 # springs alone raised a deck over 50-80 m: Kyiv's Borshchahivska bridge 14 %, the Povitrianykh
 # Syl overpass 11 %. An edge over its limit gets a stiffer grade weight and the solve runs again,
@@ -297,7 +303,9 @@ def streets_over_tubes(pos, seg_of, same, tube, ground, width, reach, crossing, 
     tunnel (the road it comes up to at its mouth) are left out.
     At the Mitchell Interchange (Milwaukee, 42.9621, -87.9377) the I-43 tunnels run beside and
     under the edges of the motorways over them, 8-13 m off their line: only a street's centre line
-    crossing a tunnel's asked UNDERPASS of it, and the tubes' roofs stood through four motorways."""
+    crossing a tunnel's asked UNDERPASS of it, and the tubes' roofs stood through four motorways.
+    A track's tunnel likewise (reach RAIL_TUBE_REACH): the UP line's runs under Mayfair Road's east
+    side for 100 m (Wauwatosa, 43.0336, -88.0469), the street 5.4-5.9 m over its rails."""
     e0 = np.flatnonzero(same)
     tubes, road = e0[tube[e0]], e0[ground[e0]]
     none = (np.zeros(0, int), np.zeros(0, int), np.zeros(0), np.zeros(0))
@@ -391,6 +399,13 @@ def tracks_under_decks(track, upper_seg, lower_seg, underpasses, separation):
     under_rail = track[lower_seg] & ~track[upper_seg]
     held = np.r_[np.where(under_rail, 0., 1.), np.zeros(underpasses)]     # 0: the upper road is not moved by its spring
     return under_rail, held, np.where(under_rail, CLEARANCE + CLEAR_SLACK, separation)
+
+
+def underpass_depths(track, tunnel_seg):
+    """How far under the street each underpass's tunnel floor lies (tunnel_seg: the tunnel's
+    segment of each): RAIL_UNDERPASS for a track (the UP line under Mayfair Road, Wauwatosa),
+    UNDERPASS for a road."""
+    return np.where(track[tunnel_seg], RAIL_UNDERPASS, UNDERPASS) if len(tunnel_seg) else np.zeros(0)
 
 
 def layer(tags):
@@ -787,11 +802,13 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
             for j in (ids[ub], ids[ub + 1]):
                 joined |= i == j                   # the street the tunnel comes up to at its mouth
         ua, ub, uu, ut = ua[~joined], ub[~joined], uu[~joined], ut[~joined]
-    # and where a street lies over the tube beside its line (a yard's way is mostly an arch)
+    # and where a street lies over the tube beside its line (a yard's way is mostly an arch; a
+    # track on the ground is no street, a track's tube reaches RAIL_TUBE_REACH)
     yard = np.array([seg['tags'].get('highway') in YARD_WAYS for seg in segments], bool)
-    over = streets_over_tubes(pos_st, seg_of, same, (k_st < 0) & ~yard[seg_of] & ~covered, k_st == 0, widths,
-                              widths / 2 + TUBE_SIDE, (ua, ub), joined_segments(segments))
+    over = streets_over_tubes(pos_st, seg_of, same, (k_st < 0) & ~yard[seg_of] & ~covered, (k_st == 0) & ~track[seg_of], widths,
+                              np.where(track, RAIL_TUBE_REACH, widths / 2 + TUBE_SIDE), (ua, ub), joined_segments(segments))
     ua, ub, uu, ut = (np.r_[x, y] for x, y in zip((ua, ub, uu, ut), over))
+    depth = underpass_depths(track, seg_of[ub])
     xa, xb, xu, xt = np.r_[xa, ua], np.r_[xb, ub], np.r_[xu, uu], np.r_[xt, ut]
     xv = (ids[xa], ids[xa + 1], ids[xb], ids[xb + 1])
     under_rail, held, separation = tracks_under_decks(track, seg_of[xa[:decked]], seg_of[xb[:decked]], len(ua), separation)
@@ -802,7 +819,7 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
         # an underpass's (and a track's under a deck) is measured from the upper road as solved,
         # which its own spring leaves alone
         street = (1 - xu) * h[xv[0]] + xu * h[xv[1]]
-        return np.r_[separation - (1 - held[:decked]) * street[:decked], UNDERPASS - street[decked:]]
+        return np.r_[separation - (1 - held[:decked]) * street[:decked], depth - street[decked:]]
     clear = clearance(target)
     # the road under a bridge passes close to the bridge's approaches in plan: they are not
     # one surface, so no coupling ties them (it dragged the trunk down to the underpass)

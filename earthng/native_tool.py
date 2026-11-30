@@ -487,7 +487,7 @@ def proj_library():
 # The Python sources rust/crates/cells (rules.rs, scenebuild.rs) mirrors: when one of them
 # changes, rules_fingerprint() no longer equals RULES and every scene is read in Python again
 # until the Rust side follows (test_native_tool says so).
-RULES = 'cdb92177dcb3b2e1'
+RULES = '8ded0d7ab1cdbcac'
 
 
 def rules_fingerprint():
