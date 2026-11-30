@@ -2282,7 +2282,9 @@ function ROADS.bore(strips)
   end
   -- within(x, y, z): is the land at (x, y), z high, in a tube or within `near` m over its roof
   -- (the lawn that grows on the land: its tufts stood in the tube where the ground had been)
-  local function within(x, y, z)
+  -- (near: the margin over the roof and under the floor, spec.near unless given)
+  local function within(x, y, z, near)
+    near = near or spec.near
     if x < x0 or x > x1 or y < y0 or y > y1 then return false end
     for _, v in ipairs(volumes) do
       if x >= v.x0 and x <= v.x1 and y >= v.y0 and y <= v.y1 then
@@ -2292,7 +2294,7 @@ function ROADS.bore(strips)
           if plane[1] * x + plane[2] * y + plane[4] < 0 then inside = false break end
         end
         local floor = v.gx * x + v.gy * y + v.offset
-        if inside and z > floor - spec.near and z < floor + v.high + spec.near then return true end
+        if inside and z > floor - near and z < floor + v.high + near then return true end
       end
     end
     return false
@@ -3392,6 +3394,47 @@ end
 -- rails ran up to the deck's edge and stopped in front of its piers (a rail end across the median
 -- at the pier), which still read as rails under the bridge. Tunnels pass under everything.
 ROADS.onDeck = {reach = 3, parallel = .85, step = 2, cross = .3, across = .5, under = 8, clear = 3.5}
+-- The runs of a barrier's runs (lists of {x, y, ...}) whose foot (ground(x, y)) is not inside a
+-- tunnel's tube (inTube: ROADS.bore's within, asked with no margin; nil: runs as they are), every
+-- `step` m: a wall mapped over a tunnel's mouth,
+-- where the ground lies lower than the roof, stood in the tube across the tracks (the UP line's
+-- tunnel under Mayfair Road, Wauwatosa, 43.0339, -88.0469). One on the ground over the roof stays.
+ROADS.offTube = {step = 1}
+function ROADS.offTubes(runs, ground, inTube)
+  if not inTube then return runs end
+  local out = {}
+  for _, run in ipairs(runs) do
+    local piece = nil
+    local function keep(p)
+      piece = piece or {}
+      piece[#piece + 1] = p
+    end
+    local function close()
+      if piece and #piece >= 2 then out[#out + 1] = piece end
+      piece = nil
+    end
+    for k = 1, #run - 1 do
+      local a, b = run[k], run[k + 1]
+      local length = math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2)
+      local n = math.max(1, math.ceil(length / ROADS.offTube.step))
+      for i = 0, n - 1 do
+        local t0, t1 = i / n, (i + 1) / n
+        local mx, my = a[1] + (b[1] - a[1]) * (t0 + t1) / 2, a[2] + (b[2] - a[2]) * (t0 + t1) / 2
+        local p = {a[1] + (b[1] - a[1]) * t0, a[2] + (b[2] - a[2]) * t0, (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t0}
+        if inTube(mx, my, ground(mx, my), 0) then
+          if piece then keep(p) end
+          close()
+        else
+          if not piece or i == 0 then keep(i == 0 and a or p) end
+          if i == n - 1 then keep(b) end
+        end
+      end
+    end
+    close()
+  end
+  return out
+end
+
 -- the runs of points ({x, y, ...}) off every bridge deck and carriageway in strips; nil when
 -- none is near. ground(x, y): the drawn ground, for a deck's clearance (none: decks only).
 function ROADS.offDecks(strips, points, ground)
@@ -19325,7 +19368,7 @@ local function build(cells, i, j, options)
       end}, line)
     end
     local barrier = (line.kind == 'fence' or line.kind == 'guard_rail') and #points >= 2
-    for _, run in ipairs(barrier and (ROADS.offDecks(strips, points, ground) or {points}) or NONE) do
+    for _, run in ipairs(barrier and ROADS.offTubes(ROADS.offDecks(strips, points, ground) or {points}, ground, ROADS.tubeAt) or NONE) do
       if #run >= 2 and line.kind == 'fence' and gatePoints then
         for _, piece in ipairs(BLD.openGates(run, gatePoints, lists.roads)) do
           fence({tags = line.tags, points = piece})
@@ -21449,6 +21492,7 @@ M.shopHeight = BLD.height
 M.coverIndex, M.hiddenRuns, M.wallPieces = BLD.cover, BLD.hidden, BLD.pieces
 M.shopStyle = BLD.shopStyle
 M.seamLip = ROADS.seamLip
+M.bore, M.offTubes = ROADS.bore, ROADS.offTubes
 -- a seated road's parts, for the tests (test_road_seat.py)
 M.VERGE, M.FALL, M.YARD_ROADS = ROADS.VERGE, ROADS.FALL, ROADS.YARD
 -- the lawn beside a road and a far tile's tree cards (earthng/test_ahead.py)

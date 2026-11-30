@@ -1056,6 +1056,31 @@ class GeneratorTests(unittest.TestCase):
         drive = [t for material in ('e2rf_road', 'e2rf_road_major', 'e2rf_road_worn') for t in self.triangles(scene, material)]
         self.assertAlmostEqual(self.surface_at(drive, 250, 250), floor, delta=.05)
 
+    def test_a_wall_over_a_tunnel_keeps_out_of_its_tube(self):
+        # 30.11: a wall mapped over the UP line's tunnel by its mouth (Wauwatosa, 43.0339,
+        # -88.0469), beside the track but over the tube's edge, where the ground lies lower than
+        # the roof, stood in the tube along the tracks
+        # a tube 8 m wide (5 m to its outer walls), its floor at 20 m, along y = 250 from x = 170
+        strip = self.lua.eval('''function()
+          local pts = {{170, 250, 20}, {190, 250, 20}, {210, 250, 20}}
+          return {points = pts, hw = 4, tags = {tunnel = 'yes'}, edge = function(k, off, dz)
+            return {pts[k][1], pts[k][2] + off, pts[k][3] + (dz or 0)} end}
+        end''')()
+        _, within = self.generator.bore(self.lua.table_from([strip]))
+        # the ground rises from 22 m at the mouth to 30 m at x = 190: the roof's top is 25.6
+        ground = self.lua.eval('function(x, y) return 22 + (x - 170) * .4 end')
+        wall = self.lua.table_from([self.lua.table_from([self.lua.table_from([172, 254, 0]), self.lua.table_from([200, 254, 0])])])
+        runs = self.generator.offTubes(wall, ground, within)
+        kept = [[(p[1], p[2]) for p in run.values()] for run in runs.values()]
+        self.assertEqual(len(kept), 1)
+        self.assertAlmostEqual(kept[0][0][0], 180, delta=1, msg='from where the ground is over the roof')
+        self.assertEqual(kept[0][-1], (200, 254))
+        # beside the tube, all of it
+        beside = self.lua.table_from([self.lua.table_from([self.lua.table_from([172, 258, 0]), self.lua.table_from([200, 258, 0])])])
+        self.assertEqual(len(self.generator.offTubes(beside, ground, within)[1]), 2)
+        same = self.generator.offTubes(wall, ground, None)
+        self.assertEqual([(p[1], p[2]) for p in same[1].values()], [(172, 254), (200, 254)], 'no tube: as it is')
+
     def test_a_decks_dip_is_filled_and_a_tunnel_runs_under_the_line_between_its_ends(self):
         pause = self.lua.eval('function() end')
 
