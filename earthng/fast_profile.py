@@ -62,6 +62,9 @@ CLEAR_EXTRA = 6.
 # A tunnel's floor under the street it passes under: generator ROADS.portal's head (5.2 m)
 # and the ground over its roof.
 UNDERPASS = 6.
+# How far a road tunnel's tube reaches past its carriageway each side: generator ROADS.portal's
+# side (0.6 m) and shell (0.4 m).
+TUBE_SIDE = 1.
 # Steepest grade the solve may make by class, where the ground itself is gentler. The clearance
 # springs alone raised a deck over 50-80 m: Kyiv's Borshchahivska bridge 14 %, the Povitrianykh
 # Syl overpass 11 %. An edge over its limit gets a stiffer grade weight and the solve runs again,
@@ -208,6 +211,37 @@ def underpasses(pos, seg_of, same, tunnel, ground):
         for k in np.flatnonzero(hit).tolist():
             out[0].append(int(b[k])); out[1].append(a)
             out[2].append(min(max(float(u[k]), 0.), 1.)); out[3].append(min(max(float(t[k]), 0.), 1.))
+    return (np.array(out[0], int), np.array(out[1], int), np.array(out[2]), np.array(out[3]))
+
+
+def streets_over_tubes(pos, seg_of, same, tube, ground, width, reach, crossing, joined):
+    """Where a ground road's carriageway lies over a tunnel's tube without crossing its centre
+    line: the road's edge start, the tunnel's edge start, the parameter along each (the foot of the
+    tunnel edge's middle on the road's edge, and that middle), as underpasses gives. width: each
+    segment's carriageway; reach: how far each tunnel's tube reaches from its line. `crossing`
+    (the pairs underpasses has) and the streets joined(street segment, tunnel segment) to the
+    tunnel (the road it comes up to at its mouth) are left out.
+    At the Mitchell Interchange (Milwaukee, 42.9621, -87.9377) the I-43 tunnels run beside and
+    under the edges of the motorways over them, 8-13 m off their line: only a street's centre line
+    crossing a tunnel's asked UNDERPASS of it, and the tubes' roofs stood through four motorways."""
+    e0 = np.flatnonzero(same)
+    tubes, road = e0[tube[e0]], e0[ground[e0]]
+    none = (np.zeros(0, int), np.zeros(0, int), np.zeros(0), np.zeros(0))
+    if not len(tubes) or not len(road):
+        return none
+    seen = set(zip(np.asarray(crossing[0]).tolist(), np.asarray(crossing[1]).tolist()))
+    a0, ad = pos[road], pos[road + 1] - pos[road]
+    len2 = np.maximum((ad ** 2).sum(1), 1e-9)
+    half = width[seg_of[road]] / 2
+    out = ([], [], [], [])
+    for a in tubes.tolist():
+        mid = (pos[a] + pos[a + 1]) / 2
+        u = np.clip(((mid - a0) * ad).sum(1) / len2, 0, 1)
+        d = np.hypot(*(a0 + ad * u[:, None] - mid).T)
+        for k in np.flatnonzero(d < half + reach[seg_of[a]]).tolist():
+            b = int(road[k])
+            if seg_of[b] != seg_of[a] and (b, a) not in seen and not joined(int(seg_of[b]), int(seg_of[a])):
+                out[0].append(b); out[1].append(a); out[2].append(float(u[k])); out[3].append(.5)
     return (np.array(out[0], int), np.array(out[1], int), np.array(out[2]), np.array(out[3]))
 
 
@@ -626,6 +660,12 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
             for j in (ids[ub], ids[ub + 1]):
                 joined |= i == j                   # the street the tunnel comes up to at its mouth
         ua, ub, uu, ut = ua[~joined], ub[~joined], uu[~joined], ut[~joined]
+    # and where a street lies over the tube beside its line (a yard's way is mostly an arch)
+    nodes = [set(seg['nodes']) for seg in segments]
+    yard = np.array([seg['tags'].get('highway') in YARD_WAYS for seg in segments], bool)
+    over = streets_over_tubes(pos_st, seg_of, same, (k_st < 0) & ~yard[seg_of], k_st == 0, widths,
+                              widths / 2 + TUBE_SIDE, (ua, ub), lambda s, t: bool(nodes[s] & nodes[t]))
+    ua, ub, uu, ut = (np.r_[x, y] for x, y in zip((ua, ub, uu, ut), over))
     xa, xb, xu, xt = np.r_[xa, ua], np.r_[xb, ub], np.r_[xu, uu], np.r_[xt, ut]
     xv = (ids[xa], ids[xa + 1], ids[xb], ids[xb + 1])
     held = np.r_[np.ones(decked), np.zeros(len(ua))]     # 0: the upper road is not moved by its spring

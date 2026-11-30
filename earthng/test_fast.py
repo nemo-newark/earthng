@@ -539,6 +539,29 @@ class ProfileTests(unittest.TestCase):
         s, h = self.along(segs, fast_profile.solve(segs + side, flat)[0])
         self.assertGreater(h.min(), 100 - fast_profile.UNDERPASS + 3)     # its own dive, not a street's clearance
 
+    def test_a_street_along_over_a_tunnel_s_edge_keeps_it_under(self):
+        # 30.11, the Mitchell Interchange (Milwaukee, 42.9621, -87.9377): the I-43 tunnels run
+        # beside and under the edges of the motorways over them, 8-13 m off their line, and only a
+        # street crossing a tunnel's centre line asked a depth of it: the roofs stood through the road
+        flat = lambda xy: np.full(len(xy), 100.)
+        xs = [0, 300, 400, 600, 700, 1000]
+        segs = self.chain(xs, lambda k: {'highway': 'motorway', **({'tunnel': 'yes', 'layer': '-1'} if k == 2 else {})})
+        for k in range(len(segs)):
+            segs[k]['width'] = 10.75
+        # a motorway 13 m off the tunnel's line, its carriageway over the tube's edge
+        over = [{'xy': [[350, 13], [650, 13]], 'nodes': [21, 22], 'tags': {'highway': 'motorway'}, 'width': 14.5}]
+        prof, _ = fast_profile.solve(segs + over, flat)
+        s, h = self.along(segs, prof)
+        street = prof[len(segs)][1]
+        self.assertAlmostEqual(max(street), 100, delta=.1, msg='the street stays')
+        inside = (s > 420) & (s < 580)
+        self.assertGreaterEqual(100 - h[inside].max(), fast_profile.UNDERPASS - .15)
+        # a street past the tube's reach asks nothing of it
+        far = [dict(over[0], xy=[[350, 25], [650, 25]])]
+        prof, _ = fast_profile.solve(segs + far, flat)
+        s, h = self.along(segs, prof)
+        self.assertLess(100 - h[(s > 420) & (s < 580)].max(), fast_profile.UNDERPASS - 1)
+
     def test_an_arch_tagged_as_a_tunnel_is_not_dug_into_its_yard(self):
         # the houses are not known to the solve: a short tunnel, or a yard's way, keeps the soft pull
         flat = lambda xy: np.full(len(xy), 100.)
