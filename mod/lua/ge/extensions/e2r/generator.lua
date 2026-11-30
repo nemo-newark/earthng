@@ -4069,8 +4069,12 @@ end
 -- Guard rails on high embankments of main roads the road register does not cover (no
 -- e2r:rails=register): where the road stands `height` m over the raw DEM `probe` m out from its
 -- edge for at least `run` m, a rail `rail.offset` m off the edge (sidewalk included). A rail
--- stops `clear` m short of any other road (a slip road, a junction). ctx: strips, rect, dem(x, y),
--- crowded(x, y, road), face, sidewalk, pause.
+-- stops `clear` m short of any other road (a slip road, a junction). A road beside a tunnel stands
+-- over the tube's roof, not a drop: where the ground at the probe or at the rail's own foot lies
+-- inside a tube (inTube, ROADS.bore's within) no rail; the raw DEM has a cutting the tube fills, and
+-- the rail's posts stood down into the tube across the tracks (Mayfair Road over the UP line's
+-- tunnel, Wauwatosa, 43.0339, -88.0469: the tube under the rail, the probe past its far side).
+-- ctx: strips, rect, dem(x, y), crowded(x, y, road), inTube, face, sidewalk, pause.
 ROADS.embankment = {height = 3, probe = 8, run = 30, step = 4, clear = 1}
 function ROADS.embankmentRails(ctx)
   local shape, rail = ROADS.embankment, ROADS.rail
@@ -4100,6 +4104,8 @@ function ROADS.embankmentRails(ctx)
           local below = ctx.dem(probe[1], probe[2])      -- nil off every source grid
           local high = below ~= nil and z - below >= shape.height
             and not ctx.crowded(p[1], p[2], strip.road, shape.clear)
+            and not (ctx.inTube and (ctx.inTube(probe[1], probe[2], below, 0)
+              or ctx.inTube(p[1], p[2], ctx.dem(p[1], p[2]) or below, 0)))
           if high then
             if not path then path, from = {}, s end
             path[#path + 1] = p
@@ -17220,6 +17226,7 @@ local function build(cells, i, j, options)
       end
     end
     ROADS.embankmentRails({strips = strips, rect = rect, dem = #terrain > 0 and demAt or nil, face = face, pause = pause, sidewalk = tune.sidewalk,
+      inTube = ROADS.tubeAt,
       crowded = function(x, y, road, clear)
         for _, segment in ipairs(segmentBins[(floor(x / 50) + 32768) * 65536 + floor(y / 50) + 32768] or NONE) do
           if segment.road ~= road then

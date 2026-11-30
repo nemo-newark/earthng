@@ -933,6 +933,26 @@ class GeneratorTests(unittest.TestCase):
         self.assertTrue(wall)
         self.assertLess(min(wall), 21)                                # the posts reach the bank
 
+    def test_a_road_beside_a_tunnel_gets_no_embankment_rail_over_the_tube(self):
+        # 30.11: Mayfair Road beside the UP line's tunnel (Wauwatosa, 43.0339, -88.0469): the raw DEM
+        # has the cutting the tube fills, and the rail's posts stood down into the tube on the tracks
+        # the ground: a cutting at 20 m up to x = 150, a hill at 30 m from x = 200
+        n = 51
+        h = lambda x: 20 + 10 * min(1., max(0., (x - 150) / 50.))
+        terrain = {'rect': [0, 0, 500, 500], 'nx': n, 'ny': n, 'heights': [h(i * 10.) for j in range(n) for i in range(n)]}
+        road = {'id': 'r', 'nodes': ['a', 'b'], 'width': 6, 'points': [[0, 250, 24], [500, 250, 24]],
+                'tags': {'highway': 'trunk_link', 'oneway': 'yes', 'sidewalk': 'no'}}
+        # a tunnel from x = 100 along the road's left side, under where its rail's probe looks
+        # (11 m off its line): its floor at 19 m, its roof's top at 24.6 m, over the cutting's ground
+        tube = {'id': 't', 'nodes': ['c', 'd'], 'width': 8, 'points': [[100, 261, 19], [500, 261, 19]],
+                'tags': {'highway': 'secondary', 'tunnel': 'yes', 'layer': '-1'}}
+        metal = list(self.triangles(self.build([{'roads': [road, tube], 'terrain': terrain}])[1], 'e2rf_clad_metal'))
+        def side(lo, hi, x0, x1):
+            return [p for t in metal for p in t if lo < p[1] - 250 < hi and x0 < p[0] < x1]
+        self.assertTrue(side(-5, -2, 110, 140), 'the right side, over the cutting, has its rail')
+        self.assertFalse(side(2, 5, 110, 140), 'the left side, over the tube, has none')
+        self.assertTrue(side(2, 5, 20, 80), 'nor is it left out before the tunnel')
+
     def test_a_vertical_lip_is_a_puncture_and_a_grade_is_not(self):
         self.assertTrue(self.generator.seamLip(0.05, 0.05))
         self.assertFalse(self.generator.seamLip(0.05, 0.5))
