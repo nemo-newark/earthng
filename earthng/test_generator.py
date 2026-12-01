@@ -1117,6 +1117,21 @@ class GeneratorTests(unittest.TestCase):
         self.assertFalse(under(105, 0), 'in line, 5 m past its end')
         self.assertTrue(under(100.3, 0), 'at its end')
 
+    def test_a_deck_junction_whose_mouths_interleave_is_their_hull(self):
+        # 30.11, the Zoo Freeway over National Avenue (Milwaukee, 42.9989, -88.0380) and East Layton
+        # Avenue over the Lake Parkway (42.9591, -87.8824): a ramp joins a wide deck at a shallow
+        # angle, its mouth within the deck's; the fan through their corners in order round the node
+        # left holes of 3-4 m in the deck (measured on the pack: 13 and 28 of 81 cells within 4 m
+        # of each without deck before, none after)
+        star = self.lua.eval("""function(deckStar)
+          local m, r = {}, {}
+          local mixed = deckStar({{10, -9, 0, mouth = m}, {8, -2, 0, mouth = r}, {10, 9, 0, mouth = m}, {8, 3, 0, mouth = r}})
+          local apart = deckStar({{10, -9, 0, mouth = m}, {10, 9, 0, mouth = m}, {-8, 3, 0, mouth = r}, {-8, -2, 0, mouth = r}})
+          return #mixed, mixed[1].mouth == nil and 0 or 1, #apart, apart[3][1]
+        end""")(self.generator.deckStar)
+        self.assertEqual(star[0], 4, 'interleaved: the hull of the four corners')
+        self.assertEqual((star[2], star[3]), (4, -8), 'apart: the corners as they were')
+
     def test_a_tube_strip_needs_only_its_fields(self):
         # ROADS.portals and ROADS.bore are handed strips that are not a road's (the tracks' tubes,
         # RAIL.tubes): they read the fields ROADS.TUBE_STRIP lists and nothing else

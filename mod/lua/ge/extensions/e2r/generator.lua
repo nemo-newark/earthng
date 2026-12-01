@@ -2013,6 +2013,28 @@ local function polyArea(ring)
   return math.abs(a) / 2
 end
 ROADS.CLUSTER.area = polyArea
+-- A junction's star on a deck, its corners sorted round the node (each with its road's `mouth`):
+-- where a ramp joins a wide bridge at a shallow angle, the ramp's mouth lies within the bridge's
+-- and their corners interleave round the node; the fan through them in that order left out the
+-- deck between them, holes of 3-4 m down to the road under the bridge (the Zoo Freeway over
+-- National Avenue, 42.9989, -88.0380; East Layton Avenue over the Lake Parkway, 42.9591,
+-- -87.8824). Interleaved, the star is the convex hull of its corners: on a deck there is no curb
+-- corner for a hull to fill in.
+function ROADS.deckStar(corners)
+  local n, seen = #corners, {}
+  for k = 1, n do
+    local m = corners[k].mouth
+    if m ~= nil then
+      local first = seen[m]
+      -- a mouth's two corners side by side round the node (the last and the first wrap round)
+      if first and k - first ~= 1 and not (first == 1 and k == n) then
+        return ROADS.CLUSTER.hull(corners)
+      end
+      seen[m] = first or k
+    end
+  end
+  return corners
+end
 -- convex hull (monotone chain) of {x, y, z} points, counter-clockwise
 function ROADS.CLUSTER.hull(points)
   local pts = {}
@@ -16887,8 +16909,8 @@ local function build(cells, i, j, options)
           -- the mouth leans as its road's end does (ROADS.FALL): the fan takes the land's slope
           local fall = tune.fall and ROADS.FALL.of(tune.fall, m.road)
           local lean = fall and ROADS.FALL.at(fall, s) * m.width / 2 or 0
-          corners[#corners + 1] = {p[1] + nx, p[2] + ny, (p[3] or 0) + lean}
-          corners[#corners + 1] = {p[1] - nx, p[2] - ny, (p[3] or 0) - lean}
+          corners[#corners + 1] = {p[1] + nx, p[2] + ny, (p[3] or 0) + lean, mouth = m}
+          corners[#corners + 1] = {p[1] - nx, p[2] - ny, (p[3] or 0) - lean, mouth = m}
           if ROADS.bridge(m.road.tags or NONE) then raised = true end
           if not ROADS.tunnel(m.road.tags or NONE) then allTunnel = false end
         end
@@ -16900,6 +16922,7 @@ local function build(cells, i, j, options)
         local angle = {}
         for _, c in ipairs(corners) do angle[c] = math.atan2(c[2] - node[2], c[1] - node[1]) end
         table.sort(corners, function(a, b) return angle[a] < angle[b] end)
+        if raised then corners = ROADS.deckStar(corners) end
         stars[#stars + 1] = {node = {node[1], node[2]}, height = node[3] or 0, rings = {corners}, raised = raised,
           material = material, waterTunnel = allTunnel, tags = votes.best, id = id, arms = #list}
       end
@@ -21680,7 +21703,7 @@ M.coverIndex, M.hiddenRuns, M.wallPieces = BLD.cover, BLD.hidden, BLD.pieces
 M.shopStyle = BLD.shopStyle
 M.seamLip = ROADS.seamLip
 M.bore, M.offTubes, M.portals, M.TUBE_STRIP = ROADS.bore, ROADS.offTubes, ROADS.portals, ROADS.TUBE_STRIP
-M.underDeck = ROADS.underDeck
+M.underDeck, M.deckStar = ROADS.underDeck, ROADS.deckStar
 -- a seated road's parts, for the tests (test_road_seat.py)
 M.VERGE, M.FALL, M.YARD_ROADS = ROADS.VERGE, ROADS.FALL, ROADS.YARD
 -- the lawn beside a road and a far tile's tree cards (earthng/test_ahead.py)
