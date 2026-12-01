@@ -8117,7 +8117,7 @@ end
 -- road(x, y, reach, deck) -> the carriageway's (or a deck's) surface z within reach m of its
 -- edge (negative: that far inside it) or nil, postsoviet, pause.
 local RAIL = {step = 8, fine = 1, seen = 30, inside = -.15, shoulder = 1.25, lift = .05, height = .15, head = .072,
-  flush = .012, sleepers = 4 * .545, clear = 2.5, free = .5, raised = .6, level = 1.5,
+  flush = .012, sleepers = 4 * .545, clear = 2.5, free = .5, raised = .6, level = .5,
   taper = 1.5, gap = 2.5, even = .5}
 function RAIL.gauge(tags, postsoviet)
   local mm = tonumber(tostring(tags.gauge or ''):match('^%s*(%d+)'))
@@ -8206,8 +8206,11 @@ function RAIL.lay(ctx, lines)
 end
 
 -- The road surface z a track's knot takes (a level crossing's, a tram's street or deck), or
--- nil. A solved track (own: its height there) takes one only at its own line: a freeway's deck
--- 9 m over a short rail bridge (30.11) put the rails up on the freeway, no bridge under them.
+-- nil. A solved track (own: its height there) takes one only at its own line, within RAIL.level: a
+-- freeway's deck 9 m over a short rail bridge (30.11) put the rails up on the freeway, no bridge
+-- under them; a road 1.4 m under the line by the I-94 interchange (Milwaukee, 43.0334, -87.9674)
+-- sank 8 m of the rails under the ground (within 1.5 m then). The pack's solve puts a level
+-- crossing at its street's height, so one is within centimetres.
 function RAIL.ownSurface(z, own)
   if z and own and math.abs(z - own) > RAIL.level then return nil end
   return z

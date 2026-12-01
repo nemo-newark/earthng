@@ -588,6 +588,14 @@ class GeneratorTests(unittest.TestCase):
         along = self.g.RAIL.offTracks(run([[100, 301, 0], [400, 301, 0]]), self.table([line]))
         self.assertEqual(len(along), 1, 'along the line: as it was')
 
+    def test_a_solved_track_takes_no_road_surface_well_under_its_line(self):
+        # 30.11, by the I-94 interchange (Milwaukee, 43.0334, -87.9674): a road 1.4 m under a solved
+        # track's line was taken for its level crossing, and 8 m of the rails lay under the ground
+        own = 205.4
+        self.assertIsNone(self.g.RAIL.ownSurface(own - 1.4, own))
+        self.assertEqual(self.g.RAIL.ownSurface(own - .1, own), own - .1, 'a level crossing: its street')
+        self.assertIsNone(self.g.RAIL.ownSurface(own + 9, own), 'a deck over it')
+
     def test_a_car_drives_on_the_bed_and_through_the_rails(self):
         # 30.11: on a solved track's line, over the ground pressed under it, the car met the ground
         collision = self.lua.execute((ROOT / 'mod/lua/ge/extensions/e2r/collision.lua').read_text(encoding='utf8'))
