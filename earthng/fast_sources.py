@@ -24,7 +24,7 @@ import shapely
 from shapely.geometry import LineString, MultiPoint, Point
 from shapely.ops import transform
 
-VERSION = 'fast-44'         # source index cache: rail tunnels kept and solved under the ground and the streets over them
+VERSION = 'fast-45'         # source index cache: a foot bridge clears the tracks under it (fast_sources.track_crossings)
 GEOMETRY = 'fast-33'         # mesh/material semantics; bump to reject tiles built by older code
 TILE = 500.0
 ROAD_LIFT = 0.12            # road surface over its profile (the ground mesh sits 0.25 under the DEM)
@@ -618,7 +618,28 @@ def read_roads(path, sha256):
     return read_ways(path, sha256)[0]
 
 
-def foot_segments(feet, decks, frame, segments, sample, emit=print):
+def track_crossings(foot, tracks):
+    """Where foot bridges (foot: their lines) cross the solved tracks (each with 'xy' and 'prof'):
+    per bridge, (s along it, the height the bridge must clear there, the track's half width), the
+    height the track's own plus fast_profile.FOOT_RAIL_CLEAR less FOOT_CLEAR, so that foot_decks'
+    clearance over it is a train's. A foot bridge was solved over the roads alone: one over the
+    tracks at 43.0342, -87.9331 (Milwaukee) stood 3.3-4.9 m over the rails."""
+    import fast_profile
+    out = [[] for _ in range(len(foot))]
+    solved = [t for t in tracks if t.get('prof') and fast_profile.kind(t['tags']) != 'tunnel']
+    if not len(foot) or not solved:
+        return out
+    lines = np.array([shapely.LineString(np.asarray(t['xy'], float)) for t in solved])
+    extra = fast_profile.FOOT_RAIL_CLEAR - fast_profile.FOOT_CLEAR
+    for i, j in shapely.STRtree(lines).query(foot, predicate='crosses').T.tolist():
+        for point in shapely.get_parts(shapely.intersection(foot[i], lines[j])):
+            if shapely.get_type_id(point) == 0:
+                height = np.interp(shapely.line_locate_point(lines[j], point), *solved[j]['prof'])
+                out[i].append((float(shapely.line_locate_point(foot[i], point)), float(height) + extra, solved[j]['width'] / 2))
+    return out
+
+
+def foot_segments(feet, decks, frame, segments, sample, emit=print, tracks=()):
     """Segments of the foot bridges, solved after the roads, which stay exactly as they are: a foot
     bridge splits no road and makes no junction, and its nodes are its own ('f<id>').
 
@@ -691,6 +712,10 @@ def foot_segments(feet, decks, frame, segments, sample, emit=print):
                 if shapely.get_type_id(point) == 0:
                     height = np.interp(shapely.line_locate_point(roads[j], point), *over[j]['prof'])
                     crossings[i].append((float(shapely.line_locate_point(foot[i], point)), float(height), over[j]['width'] / 2))
+    if out and tracks:
+        foot = lines_of([np.asarray(seg['xy']) for seg in out])
+        for k, more in enumerate(track_crossings(foot, tracks)):
+            crossings[k] += more
     streets = [k for k, seg in enumerate(over) if fast_profile.kind(seg['tags']) != 'bridge']
 
     def banks(xy):
@@ -1106,6 +1131,8 @@ def _prepare(source, output, dem, emit=print, point=None, cancelled=None, box=No
         for seg, (ps, ph) in zip(segments, profiles):
             seg['prof'] = [np.round(ps, 2).tolist(), np.round(ph, 3).tolist()]
         ways = save_rail_lines(target, tracks, profiles[len(segments):])
+        for seg, (ps, ph) in zip(tracks, profiles[len(segments):]):
+            seg['prof'] = [np.round(ps, 2).tolist(), np.round(ph, 3).tolist()]
         node_h = road_nodes(node_h)
         emit(f'{len(tracks)} track segments of {ways} ways solved with the roads')
         del mosaic, profiles
@@ -1113,7 +1140,8 @@ def _prepare(source, output, dem, emit=print, point=None, cancelled=None, box=No
         node_h = {}
     emit(f'profile ready: {time.perf_counter()-started:.1f}s')
     check()
-    for seg in foot_segments(feet, decks, frame, segments, lambda q, m=fast_profile.Mosaic(terrain): m.sample(q, missing=True), emit):
+    for seg in foot_segments(feet, decks, frame, segments, lambda q, m=fast_profile.Mosaic(terrain): m.sample(q, missing=True), emit,
+                             tracks=tracks):
         seg['id'] = len(segments) + 1
         pts = np.asarray(seg['xy'])
         segments.append(seg); arcs.append((pts, np.r_[0., np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]))

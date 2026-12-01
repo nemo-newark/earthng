@@ -52,6 +52,8 @@ CLEARANCE, CLEAR_WEIGHT, CLEAR_PASSES = 6.0, 1e4, 12
 # A foot bridge (foot_decks): stations every FOOT_STEP m, the slab's FOOT_CLEAR over a road
 # (generator DECK_CLEAR.gap and its slack), a ramp of FOOT_GRADE up to it.
 FOOT_STEP, FOOT_LIFT, FOOT_CLEAR, FOOT_GRADE = 5., .3, 6.1, .12
+# a foot bridge over a track: a train's room (generator RAIL.PASSAGE.clear, 6.5 m) and its deck
+FOOT_RAIL_CLEAR = 7.3
 # The most a bank's street lifts a foot bridge's end over the DEM, whose 25 m blur fills a quay in
 FOOT_BANK = 6.
 # Reserve the possible sidewalks of the rendered deck; clearance is measured at its

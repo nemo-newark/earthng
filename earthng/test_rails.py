@@ -172,6 +172,20 @@ class SolveTests(unittest.TestCase):
         q, _ = fast_profile.solve(rail + far, flat)
         self.assertLess(100 - max(q[1][1]), fast_profile.RAIL_UNDERPASS - 1)
 
+    def test_a_foot_bridge_over_a_track_clears_a_train(self):
+        # 30.11, the scan at 43.0342, -87.9331 (Milwaukee): a foot bridge over the tracks, solved over
+        # the roads alone, stood 3.3-4.9 m over the rails
+        class Plain:
+            local = staticmethod(lambda lon, lat: (np.asarray(lon, dtype=float), np.asarray(lat, dtype=float)))
+        track = {'tags': {'railway': 'rail'}, 'xy': [[100, -200], [100, 200]], 'width': 4., 'prof': [[0, 400], [40, 40]]}
+        feet = {1: ({'highway': 'footway', 'bridge': 'yes'}, [(1, 40, 0), (2, 160, 0)])}
+        flat = lambda xy: np.full(len(xy), 40.)
+        (seg,) = fast_sources.foot_segments(feet, {}, Plain, [], flat, emit=lambda _: None, tracks=[track])
+        s, h = seg['prof']
+        self.assertGreaterEqual(float(np.interp(60, s, h)), 40 + fast_profile.FOOT_RAIL_CLEAR - .05)
+        (bare,) = fast_sources.foot_segments(feet, {}, Plain, [], flat, emit=lambda _: None)
+        self.assertLess(max(bare['prof'][1]), 41, 'without the track: low over the ground')
+
     def test_a_level_crossing_is_one_height_with_its_street(self):
         slope = lambda q: 100 + .02 * np.asarray(q)[:, 0] + .03 * np.asarray(q)[:, 1]
         rail = [{'id': 1, 'tags': {'railway': 'rail'}, 'xy': _line(0, -300, 0, 300, 30), 'nodes': [-1, -2], 'width': 4}]
