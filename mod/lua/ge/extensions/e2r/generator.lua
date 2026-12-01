@@ -3765,6 +3765,48 @@ function ROADS.keepOffTracks(below, tracks, clear)
   end
 end
 
+-- An approach's guard rail stops where it would stand on another road's carriageway at its own
+-- height: at the Stadium Interchange (Milwaukee, 43.0325, -87.9739) an approach's rail ran 4.8 m
+-- into the lanes of the freeway beside it. The runs of path off every other strip (own: the
+-- approach's strip), each of two points or more.
+ROADS.RAIL_OFF = {inside = .3, level = 1.5}
+function ROADS.onOtherRoad(strips, own, x, y, z)
+  local R = ROADS.RAIL_OFF
+  for _, other in ipairs(strips or NONE) do
+    if other ~= own then
+      local ps, hw = other.points or NONE, (other.hw or 0) - R.inside
+      for k = 1, #ps - 1 do
+        local a, b = ps[k], ps[k + 1]
+        if x > math.min(a[1], b[1]) - hw and x < math.max(a[1], b[1]) + hw and y > math.min(a[2], b[2]) - hw and y < math.max(a[2], b[2]) + hw then
+          local dx, dy = b[1] - a[1], b[2] - a[2]
+          local l2 = dx * dx + dy * dy
+          local t = l2 > EPS and math.max(0, math.min(1, ((x - a[1]) * dx + (y - a[2]) * dy) / l2)) or 0
+          local qx, qy = a[1] + dx * t - x, a[2] + dy * t - y
+          if qx * qx + qy * qy < hw * hw then
+            local za = a[3] and b[3] and a[3] + (b[3] - a[3]) * t
+            if not za or not z or math.abs(za - z) < R.level then return true end
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+function ROADS.railOffRoads(path, strips, own)
+  local runs, run = {}, {}
+  for _, p in ipairs(path) do
+    if ROADS.onOtherRoad(strips, own, p[1], p[2], p[3]) then
+      if #run >= 2 then runs[#runs + 1] = run end
+      run = {}
+    else
+      run[#run + 1] = p
+    end
+  end
+  if #run >= 2 then runs[#runs + 1] = run end
+  return runs
+end
+
 function ROADS.substructure(ctx)
   local deck, pier, rail, rect, ground, face = ROADS.deck, ROADS.deck.pier, ROADS.rail, ctx.rect, ctx.ground, ctx.face
   local function owns(x, y) return x >= rect[1] and x < rect[3] and y >= rect[2] and y < rect[4] end
@@ -3882,7 +3924,9 @@ function ROADS.substructure(ctx)
             -- (+ side) is the path's left; from the far end it is the path's right. Posts stand
             -- away from the road.
             local behind = sign * step
-            if #path >= 2 then ROADS.guardRail({rect = rect, face = face, behind = behind}, path) end
+            for _, run in ipairs(ROADS.railOffRoads(path, ctx.strips, strip)) do
+              ROADS.guardRail({rect = rect, face = face, behind = behind}, run)
+            end
           end
         end
       end
@@ -4147,6 +4191,10 @@ function ROADS.unitedDecks(ctx)
               end
             end
           end
+          -- and off the tracks, as ROADS.substructure's piers: North Mayfair Road's united deck runs
+          -- over its track for 100 m and stood a wall pier on the rails every 25 m (Wauwatosa,
+          -- 43.0494, -88.0476)
+          ROADS.keepOffTracks(below, ctx.tracks, pier.clear)
         end
         for _, seg in ipairs(below) do
           local ax, ay, bx, by, r = seg[1], seg[2], seg[3], seg[4], seg[5]
@@ -18047,7 +18095,7 @@ local function build(cells, i, j, options)
       end
     end
     asphaltBins.waterDecks = options.realStyle ~= false and {} or nil
-    ROADS.unitedDecks({strips = strips, rect = rect, ground = ground, face = face, roads = roads, waterDecks = asphaltBins.waterDecks,
+    ROADS.unitedDecks({strips = strips, tracks = RAIL.beds(lists.lines), rect = rect, ground = ground, face = face, roads = roads, waterDecks = asphaltBins.waterDecks,
       lift = lift, pause = pause, sidewalk = tune.sidewalk, onOther = onOtherSurface,
       asphaltBins = options.realStyle ~= false and asphaltBins})
     ROADS.substructure({strips = strips, tracks = RAIL.beds(lists.lines), rect = rect, ground = ground, face = face, pause = pause, sidewalk = tune.sidewalk,
@@ -22399,6 +22447,7 @@ M.shopStyle = BLD.shopStyle
 M.seamLip = ROADS.seamLip
 M.bore, M.offTubes, M.portals, M.TUBE_STRIP = ROADS.bore, ROADS.offTubes, ROADS.portals, ROADS.TUBE_STRIP
 M.underDeck, M.deckStar = ROADS.underDeck, ROADS.deckStar
+M.railOffRoads = ROADS.railOffRoads
 -- a seated road's parts, for the tests (test_road_seat.py)
 M.VERGE, M.FALL, M.YARD_ROADS = ROADS.VERGE, ROADS.FALL, ROADS.YARD
 -- the lawn beside a road and a far tile's tree cards (earthng/test_ahead.py)

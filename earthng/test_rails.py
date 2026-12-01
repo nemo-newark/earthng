@@ -666,6 +666,17 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(self.g.RAIL.ownSurface(own - .1, own), own - .1, 'a level crossing: its street')
         self.assertIsNone(self.g.RAIL.ownSurface(own + 9, own), 'a deck over it')
 
+    def test_an_approach_rail_stops_off_another_roads_lanes(self):
+        # 1.12, the Stadium Interchange (43.0325, -87.9739): an approach's rail ran into the lanes
+        # of the freeway beside it
+        own = self.table({'points': [[0, 0, 10], [40, 0, 10]], 'hw': 4})
+        other = self.table({'points': [[20, -1, 10], [40, -1, 10]], 'hw': 7})
+        below = self.table({'points': [[0, 6, 2], [40, 6, 2]], 'hw': 7})
+        path = self.table([[x, 4.5, 10] for x in range(0, 41, 5)])
+        runs = self.g.railOffRoads(path, self.table([own, other, below]), own)
+        runs = [[p[1] for p in run.values()] for run in runs.values()]
+        self.assertEqual(runs, [[0, 5, 10, 15]], 'off where the freeway lies at its height; the road 8 m under is no matter')
+
     def test_a_tram_takes_its_street_well_off_its_line(self):
         # the Hop streetcar's line was solved up to 4 m off its streets (Milwaukee, 43.0345, -87.9115)
         own = 180.
