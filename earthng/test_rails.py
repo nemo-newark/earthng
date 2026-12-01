@@ -230,6 +230,20 @@ class SolveTests(unittest.TestCase):
         self.assertFalse(f(0, 1, across), 'a tram bridge across a street')
         self.assertFalse(f(2, 1, along), 'a railway beside a street')
 
+    def test_ramps_split_within_reach_are_kin(self):
+        # 1.12, Howard Avenue over the Lake Parkway (42.9740, -87.8813): a ramp split from another
+        # and 8 m on became a bridge, which stood as a deck over its sibling 4 m away
+        segs = [{'nodes': [1, 2], 'xy': [[0, 11], [0, 3]]},          # 8 m from the split to the bridge
+                {'nodes': [2, 3], 'xy': [[0, 3], [0, -18]]},         # the bridge
+                {'nodes': [1, 4], 'xy': [[0, 11], [-4, 3]]},         # the sibling ramp
+                {'nodes': [5, 6], 'xy': [[0, 300], [0, 200]]},       # a long road
+                {'nodes': [6, 7], 'xy': [[0, 200], [50, 200]]},
+                {'nodes': [5, 8], 'xy': [[0, 300], [-50, 300]]}]
+        kin = fast_profile.near_kin(segs, lambda a, b: bool(set(segs[a]['nodes']) & set(segs[b]['nodes'])))
+        self.assertTrue(kin(1, 2), 'the bridge and its sibling, 8 m from their split')
+        self.assertTrue(kin(0, 1))
+        self.assertFalse(kin(4, 5), 'two roads 100 m apart along the road between them')
+
     def test_station_headings_follow_each_segment(self):
         pos = np.array([[0., 0.], [10., 0.], [20., 0.], [5., 5.], [5., 15.]])
         same = np.array([True, True, False, True])
