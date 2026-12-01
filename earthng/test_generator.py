@@ -1090,6 +1090,16 @@ class GeneratorTests(unittest.TestCase):
         drive = [t for material in ('e2rf_road', 'e2rf_road_major', 'e2rf_road_worn') for t in self.triangles(scene, material)]
         self.assertAlmostEqual(self.surface_at(drive, 250, 250), floor, delta=.05)
 
+    def test_a_road_in_line_past_a_deck_s_end_is_not_under_it(self):
+        # 30.11, the Marquette Interchange (ways 116930 and 208632): a street that carries on 5 m past a
+        # bridge's end, in line with it, was taken for one under it, and the tile lifted 322 decks
+        a = self.lua.table_from([0, 0, 0])
+        under = lambda qx, qy: self.generator.underDeck(qx, qy, min(max(qx, 0), 100), 0, a, 1, 0, 100, 0, 1, 6)
+        self.assertTrue(under(50, 3), 'under the deck, 3 m off its line')
+        self.assertFalse(under(50, 7), 'beside it')
+        self.assertFalse(under(105, 0), 'in line, 5 m past its end')
+        self.assertTrue(under(100.3, 0), 'at its end')
+
     def test_a_tube_strip_needs_only_its_fields(self):
         # ROADS.portals and ROADS.bore are handed strips that are not a road's (the tracks' tubes,
         # RAIL.tubes): they read the fields ROADS.TUBE_STRIP lists and nothing else

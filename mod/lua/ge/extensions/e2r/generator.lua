@@ -14544,7 +14544,18 @@ end
 -- road joining or leaving it, at any angle (Mykoly Mikhnovskoho at the Druzhby Narodiv junction
 -- rose 12 m over its own merging link and the trunk at its gore: a wall across the road for the
 -- other carriageway).
-local DECK_CLEAR = {gap = 6.0, slack = .1, overhang = 2, cap = 40, bin = 32, below = 1}
+local DECK_CLEAR = {gap = 6.0, slack = .1, overhang = 2, cap = 40, bin = 32, below = 1, past = .5}
+-- Whether a lower road's point (qx, qy) is under a deck's segment that starts at a, runs (ux, uy)
+-- for len m and has the sample (x, y) on it, (nx, ny) its normal: within `half` of its line across
+-- it, and along it no further than DECK_CLEAR.past past the segment's ends. Across only, a street
+-- that carries on 5 m past a bridge's end, in line with it, was taken for one under the bridge (the
+-- Marquette Interchange, Milwaukee, ways 116930 and 208632): the tile lifted the bridge 10.6 m and
+-- 321 decks after it, by up to 21 m.
+function ROADS.underDeck(qx, qy, x, y, a, ux, uy, len, nx, ny, half)
+  if math.abs((qx - x) * nx + (qy - y) * ny) > half then return false end
+  local s = (qx - a[1]) * ux + (qy - a[2]) * uy
+  return s >= -DECK_CLEAR.past and s <= len + DECK_CLEAR.past
+end
 local DECK_GRADE = {motorway = .05, trunk = .05, primary = .06, secondary = .06, tertiary = .07,
   motorway_link = .07, trunk_link = .07, primary_link = .07, secondary_link = .07}
 
@@ -15081,7 +15092,7 @@ local function liftDecks(roads, pause, realStyle)
                     -- is not a crossing: the other carriageway of a dual bridge lies a few
                     -- metres off, and its approach ran this deck up, which ran its own bridge
                     -- up in turn (a 12 m hill at the Tallinna ringtee bridges).
-                    local under = math.abs((qx - x) * nx + (qy - y) * ny) <= m.width / 2
+                    local under = ROADS.underDeck(qx, qy, x, y, a, dx / len, dy / len, len, nx, ny, m.width / 2)
                     if under and ddx * ddx + ddy * ddy <= seg.half2 then
                       local qz = seg.a[3] + (seg.b[3] - seg.a[3]) * u
                       if qz <= z - DECK_CLEAR.below then
@@ -21593,6 +21604,7 @@ M.coverIndex, M.hiddenRuns, M.wallPieces = BLD.cover, BLD.hidden, BLD.pieces
 M.shopStyle = BLD.shopStyle
 M.seamLip = ROADS.seamLip
 M.bore, M.offTubes, M.portals, M.TUBE_STRIP = ROADS.bore, ROADS.offTubes, ROADS.portals, ROADS.TUBE_STRIP
+M.underDeck = ROADS.underDeck
 -- a seated road's parts, for the tests (test_road_seat.py)
 M.VERGE, M.FALL, M.YARD_ROADS = ROADS.VERGE, ROADS.FALL, ROADS.YARD
 -- the lawn beside a road and a far tile's tree cards (earthng/test_ahead.py)
