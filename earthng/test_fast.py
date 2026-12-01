@@ -196,6 +196,10 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(kin(1, 2), 'the bridge and its sibling, 8 m from their split')
         self.assertTrue(kin(0, 1))
         self.assertFalse(kin(4, 5), 'two roads 100 m apart along the road between them')
+        # counted from the overlap: the sibling's line 8 m from the split is kin, 300 m on it is not
+        segs[2]['xy'] = [[0, 11], [-4, 3], [-4, -300]]
+        self.assertTrue(kin(1, 2, [-4, 3]))
+        self.assertFalse(kin(1, 2, [-4, -290]), 'a ramp crossing far from the split is under the deck')
 
     def test_a_road_joining_a_bridge_beside_a_deck_is_its_approach(self):
         # 1.12, the Stadium Interchange (43.0325, -87.9739): an off-ramp's approach began 7 m from

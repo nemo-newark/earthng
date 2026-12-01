@@ -138,23 +138,38 @@ def near_kin(segments, joined, reach=SPLIT_REACH):
             xy = np.asarray(segments[k]['xy'], float)
             lengths[k] = float(np.hypot(*np.diff(xy, axis=0).T).sum())
         return lengths[k]
-    def kin(a, b):
+    ends = [(np.asarray(seg['xy'][0], float), np.asarray(seg['xy'][-1], float)) for seg in segments]
+    def kin(a, b, at=None):
+        """at: the overlap's point; the run is counted from it, straight to a's and b's ends."""
         if joined(a, b):
             return True
+        p = None if at is None else np.asarray(at, float)
+        def to(k, e):
+            return 0. if p is None else float(np.hypot(*(ends[k][e] - p)))
         # the shortest run of segments between them, each one's length counted
-        best, todo = {a: 0.}, [(0., a)]
+        best, todo = {}, []
+        for e, n in enumerate(segments[a]['nodes'][:2]):
+            c = to(a, e)
+            if c < reach:
+                heapq.heappush(todo, (c, n))
         while todo:
-            cost, k = heapq.heappop(todo)
-            if cost > best.get(k, np.inf):
+            cost, n = heapq.heappop(todo)
+            if cost >= best.get(n, np.inf):
                 continue
-            for n in segments[k]['nodes']:
-                for j in by_node.get(n, ()):
-                    if j == b:
+            best[n] = cost
+            for j in by_node.get(n, ()):
+                if j == a:
+                    continue
+                if j == b:
+                    e = list(segments[b]['nodes'][:2]).index(n)
+                    if cost + to(b, e) < reach:
                         return True
-                    c = cost + length(j)
-                    if c < reach and c < best.get(j, np.inf):
-                        best[j] = c
-                        heapq.heappush(todo, (c, j))
+                    continue
+                c = cost + length(j)
+                if c < reach:
+                    for m in segments[j]['nodes']:
+                        if m != n:
+                            heapq.heappush(todo, (c, m))
         return False
     return kin
 
@@ -180,10 +195,12 @@ def sibling_approach(segments, levels, reach):
         u, d = xy[:-1], xy[1:] - xy[:-1]
         t = np.clip(((p - u) * d).sum(1) / np.maximum((d * d).sum(1), 1e-9), 0, 1)
         return float(np.min(np.hypot(*(u + d * t[:, None] - p).T)))
-    def approach(deck, road):
+    def approach(deck, road, where=None):
+        """where: the overlap's point, within SPLIT_REACH of the node where road joins the bridge."""
         for n in segments[road]['nodes']:
             if any(j != road and j != deck and levels[j] == levels[deck] for j in by_node.get(n, ())) \
-                    and off(deck, at[n]) <= reach[deck]:
+                    and off(deck, at[n]) <= reach[deck] \
+                    and (where is None or float(np.hypot(*(at[n] - np.asarray(where, float)))) < SPLIT_REACH):
                 return True
         return False
     return approach
@@ -808,7 +825,8 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
         touching = near_kin(segments, joined_segments(segments))
         sibling = sibling_approach(segments, levels, widths / 2 + SIDE_REACH)
         genuine |= under_decks(pos_st, xa, xb, xu, xt, widths[seg_of[xa]] / 2,
-                               lambda a, b: touching(int(seg_of[a]), int(seg_of[b])) or sibling(int(seg_of[a]), int(seg_of[b])))
+                               lambda a, b: touching(int(seg_of[a]), int(seg_of[b]), pos_st[b])
+                               or sibling(int(seg_of[a]), int(seg_of[b]), pos_st[b]))
         xa, xb, xu, xt = xa[genuine], xb[genuine], xu[genuine], xt[genuine]
     # The deck and the road under it share the clearance, each taking its part: a deck alone
     # lifted the full 6 m over a 24 m DEM that has no cutting (an 11 m hill at every short
