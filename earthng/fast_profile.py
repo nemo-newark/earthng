@@ -617,7 +617,12 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
             inside &= cs_ >= reach
         if int(cv_[-1]) not in tube:
             inside &= at_ - cs_ >= reach
-        inside &= ~covered_var[cv_]          # under a deck: a road under bridges, not dived
+        # under a deck: a road under bridges, not dived; the stretch under decks is open air, a mouth
+        # to the tunnel's stretches either side of it (the Madison ramp's last 80 m, between the decks
+        # and its own bridge, dived 7 m and dropped 12 m in 26 m)
+        open_at = cs_[covered_var[cv_]]
+        if len(open_at):
+            inside &= np.min(np.abs(cs_[:, None] - open_at[None, :]), axis=1) >= reach
         want = np.where(inside, np.minimum(chord, dem[cv_] - TUNNEL_DEPTH * level), chord)
         # An arch through a house is tagged tunnel=yes as often as building_passage (254 of
         # Kyiv's 303 tunnels) and the houses are not known here: a yard's way, or a tunnel
@@ -629,6 +634,8 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
         weight[cv_[inner]] = np.where(known[cv_[inner]], firm[inner], 1e-3)
         for e in (0, -1):
             n = int(cv_[e])
+            if len(open_at) and np.min(np.abs(open_at - cs_[e])) < 2 * MOUTH:
+                continue                       # a mouth just past a stretch under decks: no dive there
             if n in tube:
                 target[n] = min(tube[n], dem[n] - TUNNEL_DEPTH * level)
                 weight[n] = SOFT if known[n] else 1e-3
@@ -729,7 +736,10 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     # an edge of a tunnel with either end under the deck is under it (one edge ran from the bore
     # under the deck's end and asked two layers' clearance of it, which rose 7 m with its street)
     under_deck = covered[xb] | covered[xb + 1]
-    separation = CLEARANCE * (level_st[xa] - np.where(under_deck, 0., level_st[xb])) + CLEAR_SLACK
+    # and it takes one clearance under the deck, as a track under one does: the deck stays, and per
+    # layer of difference a layer-3 on-ramp over the Madison ramp asked 18 m of the ramp alone,
+    # which dropped 12 m in 26 m to find it
+    separation = np.where(under_deck, CLEARANCE, CLEARANCE * (level_st[xa] - level_st[xb])) + CLEAR_SLACK
     decked = len(xa)
     # A tunnel under a road is what a deck over one is, but for who moves: the street stays
     # where it is and the tunnel takes the whole of UNDERPASS under it. Short of that an

@@ -617,6 +617,19 @@ class ProfileTests(unittest.TestCase):
         self.assertLess(top - float(np.interp(560, s, h)), fast_profile.CLEARANCE * 1.5, 'one clearance, not two')
         # before the deck, under the ground, it is a tunnel and dives
         self.assertLess(float(np.interp(470, s, h)), 100 - fast_profile.TUNNEL_DEPTH / 2, "dived as a tunnel")
+        # a stretch under a layer-3 deck, and the stretch past it to the tunnel's end, keep to a road's
+        # grade (the Madison ramp's last stretch, under a layer-3 on-ramp, dropped 12 m in 26 m to find
+        # 18 m under it: measured on the pack's own roads, out of reach of a synthetic case)
+        tail = self.chain([0, 300, 400, 600, 680, 1000], lambda k: {'highway': 'motorway_link', **({'tunnel': 'yes', 'layer': '-1'} if k == 2 else {})})
+        for seg in tail:
+            seg['width'] = 9.
+        over = [{'xy': [[380, 1], [600, 1]], 'nodes': [31, 32], 'tags': {'highway': 'primary', 'bridge': 'yes', 'layer': '3'}, 'width': 12.},
+                {'xy': [[100, 1], [380, 1]], 'nodes': [33, 31], 'tags': {'highway': 'primary'}, 'width': 12.},
+                {'xy': [[600, 1], [900, 1]], 'nodes': [32, 34], 'tags': {'highway': 'primary'}, 'width': 12.}]
+        prof, _ = fast_profile.solve(tail + over, flat)
+        s2, h2 = self.along(tail, prof)
+        grades = np.abs(np.diff(h2) / np.maximum(np.diff(s2), .5))
+        self.assertLess(grades.max(), .15, 'no drop past the deck')
         covered = fast_profile.stations_under_decks(np.array([[560., 0.], [450., 0.]]), np.array([2, 2]),
                                                     np.array([True, True]), segs + deck,
                                                     np.array([0, 0, -1, 0, 0, 1, 0, 0]))
