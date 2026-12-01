@@ -46,9 +46,13 @@ JUNCTION_FLAT = 10.0
 # a street) are tied to one height: on Khreshchatyk the carriageways overlapped by 1 m with
 # profiles up to 1.02 m apart.
 COUPLE = 1000.0
-# A track and a road touching in plan (a level crossing) are tied RAIL_STIFF times harder still:
-# a track is RAIL_STIFF times stiffer than a road, and at COUPLE North 13th Street (Milwaukee,
-# 43.0341, -87.9282) was solved 0.6 m above its two tracks, the rails a step under its edge.
+# A track crossing a road in plan (a level crossing: their lines CROSS_ANGLE degrees apart or
+# more) is tied RAIL_STIFF times harder still: a track is RAIL_STIFF times stiffer than a road,
+# and at COUPLE North 13th Street (Milwaukee, 43.0341, -87.9282) was solved 0.6 m above its two
+# tracks, the rails a step under its edge. A track along a street keeps COUPLE, and so does a
+# tram, which runs in its streets: tied that hard where it crosses them, the Hop streetcar's line
+# 4 m under North Plankinton Avenue pulled the street down to 23 % (Milwaukee, 43.0345, -87.9115).
+CROSS_ANGLE = 30.
 # A deck over a road: 4.5 m headroom + the deepest girder (ROADS.deckDepth of a
 # main road, 1.5 m), per layer. A street slab is 1 m and keeps a little more air.
 CLEARANCE, CLEAR_WEIGHT, CLEAR_PASSES = 6.0, 1e4, 12
@@ -393,11 +397,25 @@ def edge_rules(segments, track, edge_seg, dem_grade):
     return np.where(on_track, RAIL_STIFF, 1.), edge_max
 
 
-def crossing_weights(track, seg_a, seg_b):
-    """The weight of each coupling (a station of seg_a to an edge of seg_b), as a multiple of
-    COUPLE: RAIL_STIFF where a track meets a road (a level crossing), else 1. The track's own
-    stiffness held it apart from its street (crossing_weights' comment by COUPLE)."""
-    return np.where(track[seg_a] != track[seg_b], RAIL_STIFF, 1.)
+def crossing_weights(rail, road, seg_a, seg_b, dir_a, dir_b):
+    """The weight of each coupling (a station of seg_a heading dir_a to an edge of seg_b heading
+    dir_b), as a multiple of COUPLE: RAIL_STIFF where a track (rail: not a tram) crosses a road
+    CROSS_ANGLE degrees or more apart (a level crossing), else 1 (the comment by CROSS_ANGLE)."""
+    cos = np.abs((dir_a * dir_b).sum(1)) / np.maximum(np.linalg.norm(dir_a, axis=1) * np.linalg.norm(dir_b, axis=1), 1e-9)
+    pair = rail[seg_a] & road[seg_b] | road[seg_a] & rail[seg_b]
+    crossing = pair & (cos < np.cos(np.radians(CROSS_ANGLE)))
+    return np.where(crossing, RAIL_STIFF, 1.)
+
+
+def station_headings(pos, same):
+    """Each station's heading along its segment (to the next station, the last one's from the
+    one before it)."""
+    d = np.zeros_like(pos)
+    d[:-1][same] = pos[1:][same] - pos[:-1][same]
+    last = np.r_[~same, True]
+    prev = np.r_[False, same]
+    d[last & prev] = pos[last & prev] - pos[np.flatnonzero(last & prev) - 1]
+    return d
 
 
 def tracks_under_decks(track, upper_seg, lower_seg, underpasses, separation):
@@ -753,7 +771,9 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     va, vb1, vb2 = ids[pa], ids[pe], ids[pe + 1]
     keep = (va != vb1) & (va != vb2)
     va, vb1, vb2, pt = va[keep], vb1[keep], vb2[keep], pt[keep]
-    pw = crossing_weights(track, seg_of[pa[keep]], seg_of[pe[keep]])
+    tram = np.array([seg['tags'].get('railway') == 'tram' for seg in segments], bool)
+    pw = crossing_weights(track & ~tram, ~track, seg_of[pa[keep]], seg_of[pe[keep]], station_headings(pos_st, same)[pa[keep]],
+                          pos_st[pe[keep] + 1] - pos_st[pe[keep]])
     # a bridge over a road: the deck (not the road under it) reaches clear above that road.
     # A lower road may itself be a bridge (stacked motorway interchanges).
     # Compare vertical levels, not just bridge versus non-bridge: short spans

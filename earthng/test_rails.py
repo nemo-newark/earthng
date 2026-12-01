@@ -195,10 +195,22 @@ class SolveTests(unittest.TestCase):
 
     def test_a_level_crossing_is_tied_as_hard_as_a_track_is_stiff(self):
         # 30.11, North 13th Street (Milwaukee, 43.0341, -87.9282): at COUPLE the street was solved
-        # 0.6 m above its two tracks (a local solve of the index: 0.16 m and 0 m with this weight)
-        track = np.array([True, False, True])
-        w = fast_profile.crossing_weights(track, np.array([0, 1, 0, 1]), np.array([1, 0, 2, 1]))
-        self.assertEqual(w.tolist(), [fast_profile.RAIL_STIFF, fast_profile.RAIL_STIFF, 1., 1.])
+        # 0.6 m above its two tracks (a local solve of the index: 0.14 m and 0 m with this weight)
+        rail = np.array([True, False, False, False])
+        road = np.array([False, True, False, True])     # 2: a tram, neither
+        across, along = np.array([[0., 1.]]), np.array([[1., .1]])
+        east = np.array([[1., 0.]])
+        w = lambda a, b, da: fast_profile.crossing_weights(rail, road, np.array([a]), np.array([b]), da, east)[0]
+        self.assertEqual(w(0, 1, across), fast_profile.RAIL_STIFF, 'a track across a street')
+        self.assertEqual(w(1, 0, across), fast_profile.RAIL_STIFF, 'the street to the track')
+        self.assertEqual(w(0, 1, along), 1., 'a track along a street')
+        self.assertEqual(w(2, 1, across), 1., 'a tram across a street: it runs in its streets')
+        self.assertEqual(w(1, 3, across), 1., 'two roads')
+
+    def test_station_headings_follow_each_segment(self):
+        pos = np.array([[0., 0.], [10., 0.], [20., 0.], [5., 5.], [5., 15.]])
+        same = np.array([True, True, False, True])
+        self.assertEqual(fast_profile.station_headings(pos, same).tolist(), [[10, 0], [10, 0], [10, 0], [0, 10], [0, 10]])
 
     def test_tracks_split_at_switches_and_keep_apart_from_road_nodes(self):
         class Frame:
