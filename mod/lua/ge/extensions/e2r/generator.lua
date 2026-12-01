@@ -15096,7 +15096,13 @@ local function liftDecks(roads, pause, realStyle)
                     if under and ddx * ddx + ddy * ddy <= seg.half2 then
                       local qz = seg.a[3] + (seg.b[3] - seg.a[3]) * u
                       if qz <= z - DECK_CLEAR.below then
-                        local need = qz + DECK_CLEAR.gap * (level - seg.level) + DECK_CLEAR.slack - z
+                        -- one clearance over what is under the deck, whatever the layers between: a
+                        -- solved pack (fast_profile) already gives it, at least 6.0 m under all 189
+                        -- decks of the Marquette, Mitchell and Zoo interchanges, and per layer of
+                        -- difference (18 m of a layer-4 ramp over a layer-1 motorway) the tile raised
+                        -- a deck the next tile, without the motorway, met 0.5-1.7 m lower; an old
+                        -- pack's metre under the soffit is still raised to the clearance
+                        local need = qz + DECK_CLEAR.gap + DECK_CLEAR.slack - z
                         if need > maxLack then maxLack = need end
                       end
                     end

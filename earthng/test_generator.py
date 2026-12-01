@@ -1179,6 +1179,23 @@ class GeneratorTests(unittest.TestCase):
         tube = way('t', ['a', 'b'], [[k * 20, 0, z] for k, z in enumerate(dive)], tunnel='yes', layer='-1')
         self.assertEqual(lifted([tube])['t'], dive)
 
+    def test_a_tile_raises_a_deck_to_one_clearance_whatever_its_layer(self):
+        # 30.11, the Marquette Interchange: per layer of difference a tile raised a layer-4 ramp that
+        # stood 15 m over a layer-1 motorway to 18 m, and the next tile, without the motorway, met it
+        # 0.5-1.7 m lower; one clearance is what the pack gives and what a car needs
+        pause = self.lua.eval('function() end')
+
+        def deck_over(z):
+            deck = {'id': 'd', 'nodes': ['a', 'b'], 'width': 8, 'tags': {'highway': 'secondary', 'bridge': 'yes', 'layer': '3'},
+                    'points': [[k * 10, 0, z] for k in range(21)]}
+            road = {'id': 'r', 'nodes': ['c', 'e'], 'width': 8, 'tags': {'highway': 'secondary'}, 'points': line(100, -150, 100, 150, 20)}
+            table = self.table([deck, road])
+            self.generator.liftDecks(table, pause, True)
+            return max(p[3] for p in table[1]['points'].values())
+        self.assertAlmostEqual(deck_over(27), 27, delta=.01, msg='7 m over the road: left as it is')
+        self.assertGreaterEqual(deck_over(21), 26, 'an old pack\'s metre under the soffit: raised to the clearance')
+        self.assertLess(deck_over(21), 28)
+
     def test_a_deck_running_downhill_from_its_end_gets_no_step(self):
         # Bern, 46.9718 7.4183: a bridge 16 % down from its abutment and never raised was taken
         # for a clearance ramp, and the eased curve ran out in a 6 m step in the deck
