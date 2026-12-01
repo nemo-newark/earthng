@@ -575,6 +575,19 @@ class GeneratorTests(unittest.TestCase):
         self.assertFalse(side(2, 5), 'none over the tube')
         self.assertTrue(side(-5, -2), 'the other side, over the cutting, keeps its rail')
 
+    def test_a_fence_across_a_track_is_left_out_on_its_bed(self):
+        # 30.11, the scan at 42.9184, -87.8631 (Milwaukee): a fence mapped across the tracks stood
+        # 1.5 m high on the rails; one along the line, the lineside's, stays
+        line = self.solved([[0, 300, 100], [500, 300, 100]])
+        run = lambda pts: self.lua.table_from([self.lua.table_from([self.lua.table_from(p) for p in pts])])
+        across = self.g.RAIL.offTracks(run([[250, 280, 0], [250, 320, 0]]), self.table([line]))
+        kept = [[(p[1], p[2]) for p in r.values()] for r in across.values()]
+        self.assertEqual(len(kept), 2, 'cut in two at the bed')
+        self.assertLessEqual(kept[0][-1][1], 300 - 1.4)
+        self.assertGreaterEqual(kept[1][0][1], 300 + 1.4)
+        along = self.g.RAIL.offTracks(run([[100, 301, 0], [400, 301, 0]]), self.table([line]))
+        self.assertEqual(len(along), 1, 'along the line: as it was')
+
     def test_a_car_drives_on_the_bed_and_through_the_rails(self):
         # 30.11: on a solved track's line, over the ground pressed under it, the car met the ground
         collision = self.lua.execute((ROOT / 'mod/lua/ge/extensions/e2r/collision.lua').read_text(encoding='utf8'))

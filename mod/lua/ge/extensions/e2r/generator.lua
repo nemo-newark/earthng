@@ -8528,7 +8528,7 @@ function RAIL.vergeRoom(lines, rect)
   end
 end
 
--- A covered track (covered=yes, not a bridge) through a building: a passage as a road's
+-- A track through a building (covered=yes, or not tagged so; not a bridge or a tunnel): a passage as a road's
 -- tunnel=building_passage gets (BLD.passages' add), its bed's width and `clear` m of room over
 -- the rails. The C&M line ran into the walls of Milwaukee's post office (43.0340, -87.9135) and
 -- out the other side. A track the pack has not solved takes the ground's height (no z).
@@ -8536,7 +8536,10 @@ RAIL.PASSAGE = {clear = 6.5}
 function RAIL.passages(lines, add)
   for _, line in ipairs(lines or NONE) do
     local tags = line.tags or NONE
-    if line.kind == 'rail' and tags.covered and tags.covered ~= 'no' and not ROADS.bridge(tags) then
+    -- any track on the ground: one that runs into a building is under it whether OSM says covered
+    -- or not (a spur into a works at 43.0177, -87.8994, Milwaukee, met its wall); BLD.arches opens
+    -- only the buildings a passage runs under
+    if line.kind == 'rail' and not ROADS.bridge(tags) and not RAIL.tunnel(line) then
       local points = line.points or NONE
       if not RAIL.solved(line) then
         local flat = {}
@@ -8546,6 +8549,59 @@ function RAIL.passages(lines, add)
       add(points, 2 * (RAIL.gauge(tags, false) / 2 + RAIL.shoulder), RAIL.PASSAGE.clear)
     end
   end
+end
+
+-- A barrier's runs (lists of {x, y, ...}) without their stretches across a track's bed (RAIL.beds'
+-- bed, its taper left out), every `step` m, where the barrier crosses the track at more than
+-- `across` from its line (a fence along the line, the lineside's, stays): a fence mapped across
+-- the tracks (a yard's gate, 42.9184, -87.8631, Milwaukee) stood 1.5 m high on the rails, in a
+-- train's way. ROADS.offDecks drops one across a carriageway the same way.
+RAIL.offTrack = {step = 1, across = .5}
+function RAIL.offTracks(runs, lines)
+  local beds = RAIL.beds(lines)
+  if #beds == 0 then return runs end
+  local function crossing(x, y, ux, uy)
+    for _, bed in ipairs(beds) do
+      local ps, hw = bed.points, bed.hw - RAIL.taper
+      for k = 1, #ps - 1 do
+        local a, b = ps[k], ps[k + 1]
+        local dx, dy = b[1] - a[1], b[2] - a[2]
+        local l2 = dx * dx + dy * dy
+        if l2 > EPS and x >= math.min(a[1], b[1]) - hw and x <= math.max(a[1], b[1]) + hw
+            and y >= math.min(a[2], b[2]) - hw and y <= math.max(a[2], b[2]) + hw then
+          local t = math.max(0, math.min(1, ((x - a[1]) * dx + (y - a[2]) * dy) / l2))
+          if (a[1] + dx * t - x) ^ 2 + (a[2] + dy * t - y) ^ 2 < hw * hw then
+            local l = math.sqrt(l2)
+            if math.abs((ux * dy - uy * dx) / l) > RAIL.offTrack.across then return true end
+          end
+        end
+      end
+    end
+    return false
+  end
+  local out = {}
+  for _, run in ipairs(runs) do
+    local piece = nil
+    for k = 1, #run - 1 do
+      local a, b = run[k], run[k + 1]
+      local length = math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2)
+      local n = math.max(1, math.ceil(length / RAIL.offTrack.step))
+      local ux, uy = (b[1] - a[1]) / math.max(EPS, length), (b[2] - a[2]) / math.max(EPS, length)
+      for i = 0, n - 1 do
+        local t0, t1 = i / n, (i + 1) / n
+        local p = {a[1] + (b[1] - a[1]) * t0, a[2] + (b[2] - a[2]) * t0, (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t0}
+        if crossing(a[1] + (b[1] - a[1]) * (t0 + t1) / 2, a[2] + (b[2] - a[2]) * (t0 + t1) / 2, ux, uy) then
+          if piece then piece[#piece + 1] = p; if #piece >= 2 then out[#out + 1] = piece end end
+          piece = nil
+        else
+          piece = piece or {i == 0 and a or p}
+          if i == n - 1 then piece[#piece + 1] = b end
+        end
+      end
+    end
+    if piece and #piece >= 2 then out[#out + 1] = piece end
+  end
+  return out
 end
 
 -- The tubes of the tracks in a tunnel (RAIL.tunnel, solved): strips as ROADS.portals and
@@ -20202,7 +20258,7 @@ local function build(cells, i, j, options)
       end}, line)
     end
     local barrier = (line.kind == 'fence' or line.kind == 'guard_rail') and #points >= 2
-    for _, run in ipairs(barrier and ROADS.offTubes(ROADS.offDecks(strips, points, ground) or {points}, ground, ROADS.tubeAt) or NONE) do
+    for _, run in ipairs(barrier and RAIL.offTracks(ROADS.offTubes(ROADS.offDecks(strips, points, ground) or {points}, ground, ROADS.tubeAt), lists.lines) or NONE) do
       if #run >= 2 and line.kind == 'fence' and gatePoints then
         for _, piece in ipairs(BLD.openGates(run, gatePoints, lists.roads)) do
           fence({tags = line.tags, points = piece})

@@ -136,9 +136,10 @@ class ArchTests(unittest.TestCase):
         ceiling = [tri for tri in drawn if hit(up, down, tri)]
         self.assertTrue(ceiling)
         self.assertAlmostEqual(min(c[2] for tri in ceiling for c in tri), GROUND + 6.5, delta=.1)
-        # a track that is not covered goes on into the wall as before
+        # a track that is not tagged covered runs into the house the same: a train meets no wall
+        # (a spur into a works at 43.0177, -87.8994, Milwaukee)
         _, met = self.scene([], lines=[track(200)])
-        self.assertEqual(self.crossings(met, (200, 150, GROUND + 2), (200, 250, GROUND + 2)), 2)
+        self.assertEqual(self.crossings(met, (200, 150, GROUND + 2), (200, 250, GROUND + 2)), 0)
 
     def test_a_wall_along_the_passage_and_a_low_shed_keep_their_walls(self):
         # a way along the house's long wall, a metre inside it: no wall is square to it but the ends
