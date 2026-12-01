@@ -114,6 +114,39 @@ def joined_segments(segments, touch=1.):
     return joined
 
 
+# Two ramps that split within SPLIT_REACH m of each other are side by side, never one under the
+# other's deck: a clearance of 6 m in 60 m is a 10 % grade on both (near_kin).
+SPLIT_REACH = 60.
+
+
+def near_kin(segments, joined, reach=SPLIT_REACH):
+    """joined(a, b), or a and b both share a node with a third segment shorter than reach: at
+    Howard Avenue over the Lake Parkway (Milwaukee, 42.9740, -87.8813) a two-lane ramp split from a
+    one-lane one and went onto its bridge 8 m on, the other running beside it 4 m away. The bridge
+    stood as a deck over the other ramp, which dropped 2.6 m in 8 m while the bridge's approach rose
+    2.5 m, and the deck's edge wall stood in its lane."""
+    by_node = {}
+    for k, seg in enumerate(segments):
+        for n in seg['nodes']:
+            by_node.setdefault(n, set()).add(k)
+    def length(k):
+        xy = np.asarray(segments[k]['xy'], float)
+        return float(np.hypot(*np.diff(xy, axis=0).T).sum())
+    short = {}
+    def kin(a, b):
+        if joined(a, b):
+            return True
+        na = {k for n in segments[a]['nodes'] for k in by_node.get(n, ())} - {a}
+        nb = {k for n in segments[b]['nodes'] for k in by_node.get(n, ())} - {b}
+        for k in na & nb:
+            if k not in short:
+                short[k] = length(k) < reach
+            if short[k]:
+                return True
+        return False
+    return kin
+
+
 def stations_under_decks(pos, seg_of, tunnel, segments, kinds):
     """Which stations of a tunnel lie under a bridge deck (in plan, within the deck's half width).
     OSM tags a ramp tunnel=yes where it runs under the decks of the streets and ramps over it (the
@@ -730,7 +763,7 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
             verdict[u, w] = centre_lines_cross(u, w)
         genuine = np.array([verdict[u, w] for u, w in zip(seg_of[xa].tolist(), seg_of[xb].tolist())], bool)
         # and a road that runs under the deck itself, its centre line crossing or not
-        touching = joined_segments(segments)
+        touching = near_kin(segments, joined_segments(segments))
         genuine |= under_decks(pos_st, xa, xb, xu, xt, widths[seg_of[xa]] / 2,
                                lambda a, b: touching(int(seg_of[a]), int(seg_of[b])))
         xa, xb, xu, xt = xa[genuine], xb[genuine], xu[genuine], xt[genuine]
