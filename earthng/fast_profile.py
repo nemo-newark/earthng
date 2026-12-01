@@ -525,13 +525,10 @@ def tracks_under_decks(track, upper_seg, lower_seg, underpasses, separation):
     The deck keeps its height and the track takes all of the clearance in a cutting: the deck's DEM
     target is sound, the track's is the deck's own embankment. One clearance whatever the deck's
     layer: I-94 (layer 2) over the approach of a track's own bridge (layer 1) pushed the approach
-    12 m under the freeway, a 28 % ramp beside its bridge (Washington St, Milwaukee).
-    The clearance is a train's, RAIL_UNDERPASS, as a foot bridge's over a track: at a road's 6 m
-    North Mayfair Road's deck, over its track for 100 m at a skew, hung its girders 3.7 m over
-    the rails (Wauwatosa, 43.0494, -88.0476)."""
+    12 m under the freeway, a 28 % ramp beside its bridge (Washington St, Milwaukee)."""
     under_rail = track[lower_seg] & ~track[upper_seg]
     held = np.r_[np.where(under_rail, 0., 1.), np.zeros(underpasses)]     # 0: the upper road is not moved by its spring
-    return under_rail, held, np.where(under_rail, RAIL_UNDERPASS + CLEAR_SLACK, separation)
+    return under_rail, held, np.where(under_rail, CLEARANCE + CLEAR_SLACK, separation)
 
 
 def underpass_depths(track, tunnel_seg):
