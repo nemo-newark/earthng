@@ -92,6 +92,10 @@ GRADE_DEFAULT, GRADE_PASSES, STIFF_MAX = .08, 4, 30.
 # DEM's bumps, among them the embankments and decks of the roads over it, which the DEM holds
 # as ground (I-94 over the Milwaukee line: the track rose 7 m into the freeway's deck).
 RAIL_GRADE, RAIL_STIFF = .03, 20.
+# A tram runs in its streets: it bends as a road and climbs TRAM_GRADE, or its hill where the DEM
+# is steeper (tram_rules). Held to RAIL_GRADE and RAIL_STIFF, the Hop streetcar's line lay 4 m under
+# North Plankinton Avenue where it crosses it (Milwaukee, 43.0345, -87.9115).
+TRAM_GRADE = .08
 # A deck dipping this far between two higher parts of itself is filled to their level (brim) and
 # the solve runs again, SAG_PASSES times at most, the weight of a sagging station SAG_WEIGHT.
 SAG_TOL, SAG_PASSES, SAG_WEIGHT = .3, 3, 30.
@@ -394,7 +398,14 @@ def edge_rules(segments, track, edge_seg, dem_grade):
     on_track = track[edge_seg]
     road_max = np.array([GRADE_MAX.get(segments[k]['tags'].get('highway'), GRADE_DEFAULT) for k in edge_seg], float)
     edge_max = np.where(on_track, RAIL_GRADE, np.maximum(road_max, dem_grade + .01))
-    return np.where(on_track, RAIL_STIFF, 1.), edge_max
+    return tram_rules(segments, edge_seg, dem_grade, np.where(on_track, RAIL_STIFF, 1.), edge_max)
+
+
+def tram_rules(segments, edge_seg, dem_grade, bend, edge_max):
+    """edge_rules' bending factor and steepest grade with a tram's edges as a street's: bending 1,
+    TRAM_GRADE or the DEM's hill (the comment by TRAM_GRADE)."""
+    tram = np.array([segments[k]['tags'].get('railway') == 'tram' for k in edge_seg], bool)
+    return np.where(tram, 1., bend), np.where(tram, np.maximum(TRAM_GRADE, dem_grade + .01), edge_max)
 
 
 def crossing_weights(rail, road, seg_a, seg_b, dir_a, dir_b):

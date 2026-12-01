@@ -8211,9 +8211,18 @@ end
 -- under them; a road 1.4 m under the line by the I-94 interchange (Milwaukee, 43.0334, -87.9674)
 -- sank 8 m of the rails under the ground (within 1.5 m then). The pack's solve puts a level
 -- crossing at its street's height, so one is within centimetres.
-function RAIL.ownSurface(z, own)
-  if z and own and math.abs(z - own) > RAIL.level then return nil end
+function RAIL.ownSurface(z, own, tram)
+  if z and own and math.abs(z - own) > (tram and RAIL.tramLevel or RAIL.level) then return nil end
   return z
+end
+
+-- A tram runs in its street: it takes the street's surface within RAIL.tramLevel of its solved
+-- line (a deck a clearance over it is no street of its), where a railway takes one within
+-- RAIL.level. Held to RAIL.level, the Hop streetcar's tracks sank under the streets where its
+-- line had been solved under them (Milwaukee, 43.0345, -87.9115).
+RAIL.tramLevel = 3
+function RAIL.isTram(line)
+  return line ~= nil and line.tags ~= nil and line.tags.railway == 'tram'
 end
 
 -- A solved track's knot on the ground (zl, zr: the ground at its edges) put at its own line:
@@ -8279,7 +8288,7 @@ function RAIL.knots(ctx, pts, hw, deck, sides, solved, line)
             local knot = {x = x, y = y, nx = nx, ny = ny, s = along + d[3] * t, vertex = index == #ts and k + 1 or nil}
             -- (a solved track's own height here: the pack's line)
             local own = solved and (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t or nil
-            local z = RAIL.ownSurface(ctx.road(x, y, deck and .3 or R.inside, deck), own)
+            local z = RAIL.ownSurface(ctx.road(x, y, deck and .3 or R.inside, deck), own, RAIL.isTram(line))
             if z then
               knot.z = z + R.flush
             elseif deck and own then

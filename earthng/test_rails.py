@@ -207,6 +207,15 @@ class SolveTests(unittest.TestCase):
         self.assertEqual(w(2, 1, across), 1., 'a tram across a street: it runs in its streets')
         self.assertEqual(w(1, 3, across), 1., 'two roads')
 
+    def test_a_tram_bends_and_climbs_as_its_streets(self):
+        segs = [{'tags': {'railway': 'rail'}}, {'tags': {'railway': 'tram'}}, {'tags': {'highway': 'residential'}}]
+        track = fast_profile.track_mask(segs)
+        bend, top = fast_profile.edge_rules(segs, track, np.array([0, 1, 2, 1]), np.array([0., 0., 0., .12]))
+        self.assertEqual(bend.tolist(), [fast_profile.RAIL_STIFF, 1., 1., 1.])
+        self.assertEqual(top[0], fast_profile.RAIL_GRADE)
+        self.assertEqual(top[1], fast_profile.TRAM_GRADE)
+        self.assertAlmostEqual(top[3], .13, msg='its hill where the DEM is steeper')
+
     def test_station_headings_follow_each_segment(self):
         pos = np.array([[0., 0.], [10., 0.], [20., 0.], [5., 5.], [5., 15.]])
         same = np.array([True, True, False, True])
@@ -614,6 +623,15 @@ class GeneratorTests(unittest.TestCase):
         self.assertIsNone(self.g.RAIL.ownSurface(own - 1.4, own))
         self.assertEqual(self.g.RAIL.ownSurface(own - .1, own), own - .1, 'a level crossing: its street')
         self.assertIsNone(self.g.RAIL.ownSurface(own + 9, own), 'a deck over it')
+
+    def test_a_tram_takes_its_street_well_off_its_line(self):
+        # the Hop streetcar's line was solved up to 4 m off its streets (Milwaukee, 43.0345, -87.9115)
+        own = 180.
+        self.assertEqual(self.g.RAIL.ownSurface(own + 2, own, True), own + 2)
+        self.assertIsNone(self.g.RAIL.ownSurface(own + 2, own, False), 'a railway: not its street')
+        self.assertIsNone(self.g.RAIL.ownSurface(own + 6, own, True), 'a deck over the tram')
+        self.assertTrue(self.g.RAIL.isTram({'tags': {'railway': 'tram'}}))
+        self.assertFalse(self.g.RAIL.isTram({'tags': {'railway': 'rail'}}))
 
     def test_a_car_drives_on_the_bed_and_through_the_rails(self):
         # 30.11: on a solved track's line, over the ground pressed under it, the car met the ground
