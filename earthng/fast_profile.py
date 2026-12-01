@@ -110,44 +110,34 @@ def joined_segments(segments, touch=1.):
     return joined
 
 
-DECK_COVER = .6     # of a tunnel's length under bridge decks: a road under bridges (generator ROADS.span.cover.deck)
-
-
-def tunnels_under_decks(segments, kinds, step=4.):
-    """Which tunnel segments lie under bridge decks for DECK_COVER of their length (in plan, within a
-    deck's half width): OSM tags the lower ramp of a double-decked pair tunnel=yes where the upper
-    ramp's deck covers it (the Madison ramp under the Marquette Interchange, Milwaukee, 43.0375,
-    -87.9275), and the solve dived it 5 m into the ground as a tunnel. Such a segment is solved as a
-    road, which the decks over it clear; the generator draws it as one (ROADS.span.open 'deck')."""
-    out = np.zeros(len(segments), bool)
-    tunnels = np.flatnonzero(kinds < 0)
+def stations_under_decks(pos, seg_of, tunnel, segments, kinds):
+    """Which stations of a tunnel lie under a bridge deck (in plan, within the deck's half width).
+    OSM tags a ramp tunnel=yes where it runs under the decks of the streets and ramps over it (the
+    Madison ramp under 11th Street, West Wisconsin Avenue and an on-ramp at the Marquette
+    Interchange, Milwaukee, 43.0375, -87.9275): there it is a road under bridges, not a bore. Such
+    a station is not dived into the ground, takes the clearance under the deck as a road on the
+    ground would (one, whatever the tunnel's layer), and the deck keeps its height: the road takes
+    all of it, as a track under a road bridge does. A stretch under the ground itself (the I-43
+    tunnels under the Mitchell Interchange's motorways) stays a tunnel."""
+    out = np.zeros(len(seg_of), bool)
+    rows = np.flatnonzero(tunnel)
     bridges = np.flatnonzero(kinds > 0)
-    if not len(tunnels) or not len(bridges):
+    if not len(rows) or not len(bridges):
         return out
-    decks = []
+    pts = pos[rows]
     for k in bridges.tolist():
         xy = np.asarray(segments[k]['xy'], float)
         half = float(segments[k].get('width', 4.)) / 2
-        decks.append((xy[:-1], xy[1:], half, xy.min(0) - half, xy.max(0) + half))
-    for k in tunnels.tolist():
-        xy = np.asarray(segments[k]['xy'], float)
-        pts = []
-        for a, b in zip(xy[:-1], xy[1:]):
-            n = max(1, int(math.ceil(math.hypot(*(b - a)) / step)))
-            pts += [a + (b - a) * (i + .5) / n for i in range(n)]
-        pts = np.asarray(pts)
-        covered = np.zeros(len(pts), bool)
-        for a, b, half, lo, hi in decks:
-            near = np.all((pts >= lo) & (pts <= hi), axis=1) & ~covered
-            if not near.any():
-                continue
-            q = pts[near]
-            d = b - a
-            l2 = np.maximum((d ** 2).sum(1), 1e-9)
-            t = np.clip(((q[:, None, :] - a[None]) * d[None]).sum(2) / l2[None], 0, 1)
-            dist = np.hypot(*(a[None] + d[None] * t[..., None] - q[:, None, :]).transpose(2, 0, 1))
-            covered[np.flatnonzero(near)[dist.min(1) <= half]] = True
-        out[k] = covered.mean() >= DECK_COVER
+        lo, hi = xy.min(0) - half, xy.max(0) + half
+        near = np.flatnonzero(np.all((pts >= lo) & (pts <= hi), axis=1) & ~out[rows])
+        if not len(near):
+            continue
+        q = pts[near]
+        a, d = xy[:-1], xy[1:] - xy[:-1]
+        l2 = np.maximum((d ** 2).sum(1), 1e-9)
+        t = np.clip(((q[:, None, :] - a[None]) * d[None]).sum(2) / l2[None], 0, 1)
+        dist = np.hypot(*(a[None] + d[None] * t[..., None] - q[:, None, :]).transpose(2, 0, 1))
+        out[rows[near[dist.min(1) <= half]]] = True
     return out
 
 
@@ -590,9 +580,11 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     dem[~known] = np.median(dem[known]) if known.any() else 0.
     target = dem.copy(); weight = np.where(known, 1., 1e-3)
     kinds = np.array([{'road': 0, 'bridge': 1, 'tunnel': -1}[kind(seg['tags'])] for seg in segments])
-    kinds[tunnels_under_decks(segments, kinds)] = 0
     layers = np.array([max(1., layer(seg['tags'])) for seg in segments])
     k_st = kinds[seg_of]
+    covered = stations_under_decks(pos_st, seg_of, k_st < 0, segments, kinds)
+    covered_var = np.zeros(len(target), bool)
+    covered_var[ids[covered]] = True
     # A tunnel runs straight between its mouths and dives only under ground lower than that
     # line. A node where nothing but tunnels meet is a split of the way, no mouth: the DEM
     # there is the mountain's top. Within MOUTH m of a mouth (a quarter of a short tunnel) the
@@ -625,6 +617,7 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
             inside &= cs_ >= reach
         if int(cv_[-1]) not in tube:
             inside &= at_ - cs_ >= reach
+        inside &= ~covered_var[cv_]          # under a deck: a road under bridges, not dived
         want = np.where(inside, np.minimum(chord, dem[cv_] - TUNNEL_DEPTH * level), chord)
         # An arch through a house is tagged tunnel=yes as often as building_passage (254 of
         # Kyiv's 303 tunnels) and the houses are not known here: a yard's way, or a tunnel
@@ -696,10 +689,12 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     # Compare vertical levels, not just bridge versus non-bridge: short spans
     # have no interior station and their soft DEM offset alone can be zero.
     levels = kinds * layers
+    level_st = levels[seg_of].astype(float)
+    level_st[covered] = 0.                   # a tunnel's stretch under a deck: a road on the ground
     xa, xb, xu, xt = crossings(pos_st, seg_of, same, k_st > 0, np.ones(len(k_st), bool),
-                               widths[seg_of], levels[seg_of])
+                               widths[seg_of], level_st)
     xv = (ids[xa], ids[xa + 1], ids[xb], ids[xb + 1])
-    apart = levels[seg_of[xa]] > levels[seg_of[xb]]
+    apart = level_st[xa] > level_st[xb]
     for i in range(2):
         for j in range(2, 4):
             apart &= xv[i] != xv[j]                # not a ramp leaving the bridge's own node
@@ -731,13 +726,16 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     # The deck and the road under it share the clearance, each taking its part: a deck alone
     # lifted the full 6 m over a 24 m DEM that has no cutting (an 11 m hill at every short
     # overpass of the Tartu mnt), and a lower road tied to its own deck then raised it again.
-    separation = CLEARANCE * (levels[seg_of[xa]] - levels[seg_of[xb]]) + CLEAR_SLACK
+    # an edge of a tunnel with either end under the deck is under it (one edge ran from the bore
+    # under the deck's end and asked two layers' clearance of it, which rose 7 m with its street)
+    under_deck = covered[xb] | covered[xb + 1]
+    separation = CLEARANCE * (level_st[xa] - np.where(under_deck, 0., level_st[xb])) + CLEAR_SLACK
     decked = len(xa)
     # A tunnel under a road is what a deck over one is, but for who moves: the street stays
     # where it is and the tunnel takes the whole of UNDERPASS under it. Short of that an
     # underpass with no station of its own inside (the soft pull to TUNNEL_DEPTH is theirs)
     # stayed level with the street it should have passed under.
-    ua, ub, uu, ut = underpasses(pos_st, seg_of, same, k_st < 0, k_st == 0)
+    ua, ub, uu, ut = underpasses(pos_st, seg_of, same, (k_st < 0) & ~covered, k_st == 0)
     if len(ua):
         joined = np.zeros(len(ua), bool)
         for i in (ids[ua], ids[ua + 1]):
@@ -746,17 +744,19 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
         ua, ub, uu, ut = ua[~joined], ub[~joined], uu[~joined], ut[~joined]
     # and where a street lies over the tube beside its line (a yard's way is mostly an arch)
     yard = np.array([seg['tags'].get('highway') in YARD_WAYS for seg in segments], bool)
-    over = streets_over_tubes(pos_st, seg_of, same, (k_st < 0) & ~yard[seg_of], k_st == 0, widths,
+    over = streets_over_tubes(pos_st, seg_of, same, (k_st < 0) & ~yard[seg_of] & ~covered, k_st == 0, widths,
                               widths / 2 + TUBE_SIDE, (ua, ub), joined_segments(segments))
     ua, ub, uu, ut = (np.r_[x, y] for x, y in zip((ua, ub, uu, ut), over))
     xa, xb, xu, xt = np.r_[xa, ua], np.r_[xb, ub], np.r_[xu, uu], np.r_[xt, ut]
     xv = (ids[xa], ids[xa + 1], ids[xb], ids[xb + 1])
-    held = np.r_[np.ones(decked), np.zeros(len(ua))]     # 0: the upper road is not moved by its spring
+    # 0: the upper road is not moved by its spring (an underpass's street; a deck over a tunnel's
+    # stretch under it, stations_under_decks)
+    held = np.r_[np.where(under_deck, 0., 1.), np.zeros(len(ua))]
     xc = ((1 - xu) * held, xu * held, -(1 - xt), -xt)
     def clearance(h):
         # an underpass's is measured from the street as solved, which its own spring leaves alone
         street = (1 - xu) * h[xv[0]] + xu * h[xv[1]]
-        return np.r_[separation, UNDERPASS - street[decked:]]
+        return np.r_[separation - (1 - held[:decked]) * street[:decked], UNDERPASS - street[decked:]]
     clear = clearance(target)
     # the road under a bridge passes close to the bridge's approaches in plan: they are not
     # one surface, so no coupling ties them (it dragged the trunk down to the underpass)

@@ -24,7 +24,7 @@ import shapely
 from shapely.geometry import LineString, MultiPoint, Point
 from shapely.ops import transform
 
-VERSION = 'fast-35'         # source index cache: roads under decks beside their line, tunnels under decks as roads (fast_profile)
+VERSION = 'fast-36'         # source index cache: a tunnel's stretch under decks a road under them, the decks held (fast_profile)
 GEOMETRY = 'fast-33'         # mesh/material semantics; bump to reject tiles built by older code
 TILE = 500.0
 ROAD_LIFT = 0.12            # road surface over its profile (the ground mesh sits 0.25 under the DEM)

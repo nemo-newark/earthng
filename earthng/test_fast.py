@@ -595,27 +595,32 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(joined(1, 2), 'a shared node')
         self.assertFalse(joined(0, 2))
 
-    def test_a_tunnel_under_bridge_decks_is_solved_as_a_road(self):
-        # 30.11: the Madison ramp under the Marquette Interchange (Milwaukee, 43.0375, -87.9275):
-        # tagged tunnel=yes under the deck of the ramp over it, it was dived 5 m into the ground
+    def test_a_tunnel_s_stretch_under_a_deck_is_a_road_under_it_and_the_deck_stays(self):
+        # 30.11: the Madison ramp at the Marquette Interchange (Milwaukee, 43.0375, -87.9275), tagged
+        # tunnel=yes under the decks of 11th Street, West Wisconsin Avenue and an on-ramp: dived as a
+        # bore it pushed the decks up; solved as a road it shared the clearance and pulled the streets
+        # down 1-4 m. Under a deck it takes all of the clearance and the deck stays; past it, a tunnel
         flat = lambda xy: np.full(len(xy), 100.)
-        xs = [0, 300, 400, 650, 700, 1000]
-        segs = self.chain(xs, lambda k: {'highway': 'motorway_link', **({'tunnel': 'yes', 'layer': '-1'} if k == 2 else {})})
-        over = [{'xy': [[380, 1], [670, 1]], 'nodes': [21, 22], 'tags': {'highway': 'motorway_link', 'bridge': 'yes', 'layer': '1'},
-                 'width': 10.}]
-        kinds = np.array([{'road': 0, 'bridge': 1, 'tunnel': -1}[fast_profile.kind(s['tags'])] for s in segs + over])
-        self.assertEqual(fast_profile.tunnels_under_decks(segs + over, kinds).tolist(), [False, False, True, False, False, False])
-        prof = fast_profile.solve(segs + over, flat)[0]
+        segs = self.chain([0, 300, 400, 700, 800, 1100], lambda k: {'highway': 'motorway_link', **({'tunnel': 'yes', 'layer': '-1'} if k == 2 else {})})
+        for seg in segs:
+            seg['width'] = 9.
+        deck = [{'xy': [[480, 1], [620, 1]], 'nodes': [21, 22], 'tags': {'highway': 'primary', 'bridge': 'yes', 'layer': '1'}, 'width': 12.},
+                {'xy': [[100, 1], [480, 1]], 'nodes': [23, 21], 'tags': {'highway': 'primary'}, 'width': 12.},
+                {'xy': [[620, 1], [900, 1]], 'nodes': [22, 24], 'tags': {'highway': 'primary'}, 'width': 12.}]
+        prof, _ = fast_profile.solve(segs + deck, flat)
         s, h = self.along(segs, prof)
-        road = h[(s > 420) & (s < 630)]
-        # it shares the clearance with the deck as a road under a bridge does (a tunnel dived 6 m
-        # and pushed the deck up 6-8 m)
-        self.assertGreater(road.min(), 100 - fast_profile.CLEARANCE / 2 - .5, 'not dived into the ground')
-        self.assertGreaterEqual(min(prof[len(segs)][1]) - road.max(), fast_profile.CLEARANCE - .2)
-        # under a deck that crosses it at one place, a tunnel stays one
-        across = [dict(over[0], xy=[[525, -150], [525, 150]])]
-        kinds = np.array([{'road': 0, 'bridge': 1, 'tunnel': -1}[fast_profile.kind(s['tags'])] for s in segs + across])
-        self.assertFalse(fast_profile.tunnels_under_decks(segs + across, kinds).any())
+        top = float(np.interp(560, *prof[len(segs)]))
+        # the street stays at street level, its approaches' height (shared, it rose 3 m and the road
+        # dipped 3; dived, it rose 6-8 m)
+        self.assertTrue(99.5 < top < 102, top)
+        self.assertGreaterEqual(top - float(np.interp(560, s, h)), fast_profile.CLEARANCE - .2, 'the road takes the clearance')
+        self.assertLess(top - float(np.interp(560, s, h)), fast_profile.CLEARANCE * 1.5, 'one clearance, not two')
+        # before the deck, under the ground, it is a tunnel and dives
+        self.assertLess(float(np.interp(470, s, h)), 100 - fast_profile.TUNNEL_DEPTH / 2, "dived as a tunnel")
+        covered = fast_profile.stations_under_decks(np.array([[560., 0.], [450., 0.]]), np.array([2, 2]),
+                                                    np.array([True, True]), segs + deck,
+                                                    np.array([0, 0, -1, 0, 0, 1, 0, 0]))
+        self.assertEqual(covered.tolist(), [True, False])
 
     def test_an_arch_tagged_as_a_tunnel_is_not_dug_into_its_yard(self):
         # the houses are not known to the solve: a short tunnel, or a yard's way, keeps the soft pull

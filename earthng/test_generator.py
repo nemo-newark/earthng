@@ -1025,6 +1025,23 @@ class GeneratorTests(unittest.TestCase):
         scene = self.build([{'roads': [tunnel, across]}], land=False)[1]
         self.assertTrue(list(self.triangles(scene, 'e2rf_lens_yellow')))
 
+    def test_a_tunnel_s_stretch_under_a_deck_is_open_and_the_rest_a_tube(self):
+        # 30.11: the Madison ramp (Marquette Interchange, Milwaukee) runs under bridges for most of
+        # its length; a tunnel under the ground (the Mitchell Interchange's I-43) is a tube. One way
+        # can be both: the stretch under the deck is open, the rest keeps its tube and portals
+        tunnel = {'id': 't', 'nodes': ['a', 'b'], 'width': 8, 'points': [[100, 250, 0], [400, 250, 0]],
+                  'tags': {'highway': 'motorway_link', 'tunnel': 'yes', 'layer': '-1', 'sidewalk': 'no'}}
+        deck = {'id': 'd', 'nodes': ['c', 'e'], 'width': 12, 'points': [[200, 251, 7], [300, 251, 7]],
+                'tags': {'highway': 'primary', 'bridge': 'yes', 'layer': '1', 'sidewalk': 'no'}}
+        scene = self.build([{'roads': [tunnel, deck]}], land=False)[1]
+        lights = [sum(p[0] for p in t) / 3 for t in self.triangles(scene, 'e2rf_lens_yellow')]
+        self.assertTrue([x for x in lights if x < 195] and [x for x in lights if x > 305], 'the two tunnel stretches')
+        self.assertFalse([x for x in lights if 205 < x < 295], 'no tube under the deck')
+        road = self.build([{'roads': [tunnel, deck]}], land=False)[0]
+        floor = [t for manifest in (road, scene) for t in self.triangles(manifest, 'e2rf_road_major') if all(abs(p[2]) < 1 for p in t)]
+        bare = [x for x in range(104, 398, 2) if self.surface_at(floor, x, 250) is None]
+        self.assertEqual(bare, [], 'one road from mouth to mouth, none missing where the stretches meet')
+
     def test_a_tunnel_under_a_house_or_level_with_the_ground_is_a_ground_road(self):
         # 254 of Kyiv's 303 tunnels are arches through houses tagged tunnel=yes: each got a
         # concrete tube inside the house and a portal out of both walls. An underpass a pack
