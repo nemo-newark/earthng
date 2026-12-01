@@ -193,6 +193,13 @@ class SolveTests(unittest.TestCase):
         p, _ = fast_profile.solve(rail + road, slope)
         self.assertAlmostEqual(self.height(p[0], 300), self.height(p[1], 200), delta=.05)
 
+    def test_a_level_crossing_is_tied_as_hard_as_a_track_is_stiff(self):
+        # 30.11, North 13th Street (Milwaukee, 43.0341, -87.9282): at COUPLE the street was solved
+        # 0.6 m above its two tracks (a local solve of the index: 0.16 m and 0 m with this weight)
+        track = np.array([True, False, True])
+        w = fast_profile.crossing_weights(track, np.array([0, 1, 0, 1]), np.array([1, 0, 2, 1]))
+        self.assertEqual(w.tolist(), [fast_profile.RAIL_STIFF, fast_profile.RAIL_STIFF, 1., 1.])
+
     def test_tracks_split_at_switches_and_keep_apart_from_road_nodes(self):
         class Frame:
             @staticmethod

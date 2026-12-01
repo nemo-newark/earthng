@@ -46,6 +46,9 @@ JUNCTION_FLAT = 10.0
 # a street) are tied to one height: on Khreshchatyk the carriageways overlapped by 1 m with
 # profiles up to 1.02 m apart.
 COUPLE = 1000.0
+# A track and a road touching in plan (a level crossing) are tied RAIL_STIFF times harder still:
+# a track is RAIL_STIFF times stiffer than a road, and at COUPLE North 13th Street (Milwaukee,
+# 43.0341, -87.9282) was solved 0.6 m above its two tracks, the rails a step under its edge.
 # A deck over a road: 4.5 m headroom + the deepest girder (ROADS.deckDepth of a
 # main road, 1.5 m), per layer. A street slab is 1 m and keeps a little more air.
 CLEARANCE, CLEAR_WEIGHT, CLEAR_PASSES = 6.0, 1e4, 12
@@ -388,6 +391,13 @@ def edge_rules(segments, track, edge_seg, dem_grade):
     road_max = np.array([GRADE_MAX.get(segments[k]['tags'].get('highway'), GRADE_DEFAULT) for k in edge_seg], float)
     edge_max = np.where(on_track, RAIL_GRADE, np.maximum(road_max, dem_grade + .01))
     return np.where(on_track, RAIL_STIFF, 1.), edge_max
+
+
+def crossing_weights(track, seg_a, seg_b):
+    """The weight of each coupling (a station of seg_a to an edge of seg_b), as a multiple of
+    COUPLE: RAIL_STIFF where a track meets a road (a level crossing), else 1. The track's own
+    stiffness held it apart from its street (crossing_weights' comment by COUPLE)."""
+    return np.where(track[seg_a] != track[seg_b], RAIL_STIFF, 1.)
 
 
 def tracks_under_decks(track, upper_seg, lower_seg, underpasses, separation):
@@ -743,6 +753,7 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     va, vb1, vb2 = ids[pa], ids[pe], ids[pe + 1]
     keep = (va != vb1) & (va != vb2)
     va, vb1, vb2, pt = va[keep], vb1[keep], vb2[keep], pt[keep]
+    pw = crossing_weights(track, seg_of[pa[keep]], seg_of[pe[keep]])
     # a bridge over a road: the deck (not the road under it) reaches clear above that road.
     # A lower road may itself be a bridge (stacked motorway interchanges).
     # Compare vertical levels, not just bridge versus non-bridge: short spans
@@ -844,9 +855,10 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
                 apart_of.setdefault(k, set()).update(over - below)
         sa, sb = seg_of[pa[keep]], seg_of[pe[keep]]
         free = np.array([b not in apart_of.get(a, ()) for a, b in zip(sa.tolist(), sb.tolist())], bool)
-        va, vb1, vb2, pt = va[free], vb1[free], vb2[free], pt[free]
-    # residual h_a - (1-t) h_b1 - t h_b2, weight COUPLE
-    cv, cw = (va, vb1, vb2), (np.ones(len(va)), -(1 - pt), -pt)
+        va, vb1, vb2, pt, pw = va[free], vb1[free], vb2[free], pt[free], pw[free]
+    # residual h_a - (1-t) h_b1 - t h_b2, weight COUPLE (times crossing_weights)
+    root = np.sqrt(pw)
+    cv, cw = (va, vb1, vb2), (root, -(1 - pt) * root, -pt * root)
     trip, coef = (ta, tb, tc), (1., -2., 1.)
 
     def assemble():
