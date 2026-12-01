@@ -2374,7 +2374,40 @@ end
 -- arch (tunnel=building_passage: a ground road, its building kept), and one whose roof would
 -- stand `roof` m out of the ground over `bare` of its length is a ground road too. Both lie
 -- on the line between their ends. `step`: metres between the samples.
-ROADS.span = {cover = {building = .5, bare = .6, roof = .3, step = 4}}
+ROADS.span = {cover = {building = .5, bare = .6, roof = .3, step = 4, deck = .6}}
+-- A tunnel under bridge decks is a road under bridges: OSM tags the lower ramp of a double-decked
+-- pair tunnel=yes where the upper ramp's deck covers it (the Madison ramp under the Marquette
+-- Interchange, Milwaukee, 43.0375, -87.9275, 260 m under five decks into its own bridge), and it
+-- was dug into the ground, a tube and a portal under open air. ROADS.span.underDecks(x, y, z, decks):
+-- whether a bridge deck (decks: ROADS.span.decks) lies over (x, y) at least `clear` m above z.
+ROADS.span.deckOver = {clear = 3}
+function ROADS.span.decks(roads)
+  local out = {}
+  for _, road in ipairs(roads or NONE) do
+    if ROADS.bridge(road.tags or NONE) then
+      local ps, half = road.points or NONE, (road.width or 7) / 2
+      for k = 1, #ps - 1 do
+        local a, b = ps[k], ps[k + 1]
+        out[#out + 1] = {a = a, b = b, half = half, x0 = math.min(a[1], b[1]) - half, x1 = math.max(a[1], b[1]) + half,
+          y0 = math.min(a[2], b[2]) - half, y1 = math.max(a[2], b[2]) + half}
+      end
+    end
+  end
+  return out
+end
+function ROADS.span.underDecks(x, y, z, decks)
+  for _, s in ipairs(decks) do
+    if x >= s.x0 and x <= s.x1 and y >= s.y0 and y <= s.y1 then
+      local a, b = s.a, s.b
+      local dx, dy = b[1] - a[1], b[2] - a[2]
+      local l2 = dx * dx + dy * dy
+      local t = l2 > EPS and math.max(0, math.min(1, ((x - a[1]) * dx + (y - a[2]) * dy) / l2)) or 0
+      if (a[1] + dx * t - x) ^ 2 + (a[2] + dy * t - y) ^ 2 <= s.half * s.half
+          and (a[3] or 0) + ((b[3] or 0) - (a[3] or 0)) * t >= z + ROADS.span.deckOver.clear then return true end
+    end
+  end
+  return false
+end
 -- Decks that part at a shared node (liftDecks): from the node, sampled every `step` m and for
 -- `reach` m at most, while a point lies on the other deck's surface (overlapping it by `margin`
 -- m or more) and under it by less than `near` m, it is raised to it.
@@ -2403,7 +2436,7 @@ function ROADS.span.open(roads, buildings, terrain)
     end
     return nil
   end
-  local boxes
+  local boxes, decks
   for _, road in ipairs(found) do
     local pts = road.points
     local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
@@ -2424,7 +2457,8 @@ function ROADS.span.open(roads, buildings, terrain)
       local b = entry[1]
       if b[1] <= x1 and b[3] >= x0 and b[2] <= y1 and b[4] >= y0 then near[#near + 1] = entry end
     end
-    local total, housed, bare = 0, 0, 0
+    local total, housed, bare, decked = 0, 0, 0, 0
+    decks = decks or ROADS.span.decks(roads)
     for k = 1, #pts - 1 do
       local a, b = pts[k], pts[k + 1]
       local length = math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2)
@@ -2442,15 +2476,22 @@ function ROADS.span.open(roads, buildings, terrain)
         end
         local g = groundAt(x, y)
         if g and z + ROADS.portal.head > g + spec.roof then bare = bare + length / count end
+        if ROADS.span.underDecks(x, y, z, decks) then decked = decked + length / count end
       end
     end
-    local open = total > EPS and (housed >= total * spec.building and 'passage' or bare >= total * spec.bare and 'bare') or false
+    local open = total > EPS and (housed >= total * spec.building and 'passage' or bare >= total * spec.bare and 'bare'
+      or decked >= total * spec.deck and 'deck') or false
     road.e2rOpen = open
     if open then
       local tags = {}
       for key, value in pairs(road.tags or NONE) do tags[key] = value end
       tags.tunnel, tags.layer = open == 'passage' and 'building_passage' or nil, nil
       road.tags = tags
+    end
+    -- a road under decks keeps the line the pack solved for it under them (fast_profile
+    -- tunnels_under_decks): straightened between its ends it ran up under the decks, which the
+    -- tiles then lifted, 322 decks of the Marquette Interchange by up to 21 m
+    if open and open ~= 'deck' then
       local line, length = {}, 0
       for k = 2, #pts do length = length + math.sqrt((pts[k][1] - pts[k - 1][1]) ^ 2 + (pts[k][2] - pts[k - 1][2]) ^ 2) end
       local za, zb, run = pts[1][3] or 0, pts[#pts][3] or 0, 0

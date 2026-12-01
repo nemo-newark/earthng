@@ -93,6 +93,85 @@ def crossings(pos, seg_of, same, upper, lower, widths, levels):
     return python_crossings(pos, seg_of, same, upper, lower, widths, levels)
 
 
+def joined_segments(segments, touch=1.):
+    """joined(a, b) for two segment indexes: they share a node, or an end of one lies within `touch`
+    m of an end of the other. OSM maps a street and the bridge it carries on as at times with two
+    nodes at one place: a layer-2 street that ends where a layer-2 bridge begins (the Marquette
+    Interchange, Milwaukee, ways 116930 and 208632) was taken for a street under the bridge, its
+    clearance 12 m, and the generator then lifted the bridge 10.6 m and 321 decks after it."""
+    nodes = [set(seg['nodes']) for seg in segments]
+    ends = [np.asarray([seg['xy'][0], seg['xy'][-1]], float) for seg in segments]
+
+    def joined(a, b):
+        if nodes[a] & nodes[b]:
+            return True
+        d = ends[a][:, None, :] - ends[b][None, :, :]
+        return bool((np.hypot(d[..., 0], d[..., 1]) <= touch).any())
+    return joined
+
+
+DECK_COVER = .6     # of a tunnel's length under bridge decks: a road under bridges (generator ROADS.span.cover.deck)
+
+
+def tunnels_under_decks(segments, kinds, step=4.):
+    """Which tunnel segments lie under bridge decks for DECK_COVER of their length (in plan, within a
+    deck's half width): OSM tags the lower ramp of a double-decked pair tunnel=yes where the upper
+    ramp's deck covers it (the Madison ramp under the Marquette Interchange, Milwaukee, 43.0375,
+    -87.9275), and the solve dived it 5 m into the ground as a tunnel. Such a segment is solved as a
+    road, which the decks over it clear; the generator draws it as one (ROADS.span.open 'deck')."""
+    out = np.zeros(len(segments), bool)
+    tunnels = np.flatnonzero(kinds < 0)
+    bridges = np.flatnonzero(kinds > 0)
+    if not len(tunnels) or not len(bridges):
+        return out
+    decks = []
+    for k in bridges.tolist():
+        xy = np.asarray(segments[k]['xy'], float)
+        half = float(segments[k].get('width', 4.)) / 2
+        decks.append((xy[:-1], xy[1:], half, xy.min(0) - half, xy.max(0) + half))
+    for k in tunnels.tolist():
+        xy = np.asarray(segments[k]['xy'], float)
+        pts = []
+        for a, b in zip(xy[:-1], xy[1:]):
+            n = max(1, int(math.ceil(math.hypot(*(b - a)) / step)))
+            pts += [a + (b - a) * (i + .5) / n for i in range(n)]
+        pts = np.asarray(pts)
+        covered = np.zeros(len(pts), bool)
+        for a, b, half, lo, hi in decks:
+            near = np.all((pts >= lo) & (pts <= hi), axis=1) & ~covered
+            if not near.any():
+                continue
+            q = pts[near]
+            d = b - a
+            l2 = np.maximum((d ** 2).sum(1), 1e-9)
+            t = np.clip(((q[:, None, :] - a[None]) * d[None]).sum(2) / l2[None], 0, 1)
+            dist = np.hypot(*(a[None] + d[None] * t[..., None] - q[:, None, :]).transpose(2, 0, 1))
+            covered[np.flatnonzero(near)[dist.min(1) <= half]] = True
+        out[k] = covered.mean() >= DECK_COVER
+    return out
+
+
+def under_decks(pos, xa, xb, xu, xt, deck_half, shares):
+    """Which deck-over-road overlap vertices (crossings' a, b, u, t) lie under the deck itself:
+    the lower road's centre line there within deck_half (each pair's deck half width) of the deck's
+    line, and the two segments sharing no node (shares(a segment, b segment)). The generator's
+    deck clearance (ROADS.liftDecks, DECK_CLEAR) raises a deck over such a road where their centre
+    lines never cross, and only a tile that holds the road did it: at the Marquette Interchange
+    (Milwaukee, 43.0361, -87.9271) the layer-5 flyover rose 3.5 m in one tile and not in the next,
+    and a ramp joined to it stepped 1.65 m at the tiles' edge. A road under the deck's overhang
+    only (the other carriageway's approach beside a dual bridge) is not under it."""
+    if not len(xa):
+        return np.zeros(0, bool)
+    p, r = pos[xa], pos[xa + 1] - pos[xa]
+    q = pos[xb] + (pos[xb + 1] - pos[xb]) * xt[:, None]
+    length = np.maximum(np.hypot(r[:, 0], r[:, 1]), 1e-9)
+    lateral = np.abs((q[:, 0] - p[:, 0]) * r[:, 1] - (q[:, 1] - p[:, 1]) * r[:, 0]) / length
+    out = lateral <= deck_half
+    for k in np.flatnonzero(out).tolist():
+        out[k] = not shares(int(xa[k]), int(xb[k]))
+    return out
+
+
 def _dot2(a, b):
     """a0*b0 + a1*b1 in plain doubles. numpy hands a dot of two 2-vectors (and norm) to BLAS,
     whose kernel fuses it into an FMA on some CPUs and not on others (the Linux CI runner and
@@ -511,6 +590,7 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
     dem[~known] = np.median(dem[known]) if known.any() else 0.
     target = dem.copy(); weight = np.where(known, 1., 1e-3)
     kinds = np.array([{'road': 0, 'bridge': 1, 'tunnel': -1}[kind(seg['tags'])] for seg in segments])
+    kinds[tunnels_under_decks(segments, kinds)] = 0
     layers = np.array([max(1., layer(seg['tags'])) for seg in segments])
     k_st = kinds[seg_of]
     # A tunnel runs straight between its mouths and dives only under ground lower than that
@@ -643,6 +723,10 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
         for u, w in set(zip(seg_of[xa].tolist(), seg_of[xb].tolist())):
             verdict[u, w] = centre_lines_cross(u, w)
         genuine = np.array([verdict[u, w] for u, w in zip(seg_of[xa].tolist(), seg_of[xb].tolist())], bool)
+        # and a road that runs under the deck itself, its centre line crossing or not
+        touching = joined_segments(segments)
+        genuine |= under_decks(pos_st, xa, xb, xu, xt, widths[seg_of[xa]] / 2,
+                               lambda a, b: touching(int(seg_of[a]), int(seg_of[b])))
         xa, xb, xu, xt = xa[genuine], xb[genuine], xu[genuine], xt[genuine]
     # The deck and the road under it share the clearance, each taking its part: a deck alone
     # lifted the full 6 m over a 24 m DEM that has no cutting (an 11 m hill at every short
@@ -661,10 +745,9 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
                 joined |= i == j                   # the street the tunnel comes up to at its mouth
         ua, ub, uu, ut = ua[~joined], ub[~joined], uu[~joined], ut[~joined]
     # and where a street lies over the tube beside its line (a yard's way is mostly an arch)
-    nodes = [set(seg['nodes']) for seg in segments]
     yard = np.array([seg['tags'].get('highway') in YARD_WAYS for seg in segments], bool)
     over = streets_over_tubes(pos_st, seg_of, same, (k_st < 0) & ~yard[seg_of], k_st == 0, widths,
-                              widths / 2 + TUBE_SIDE, (ua, ub), lambda s, t: bool(nodes[s] & nodes[t]))
+                              widths / 2 + TUBE_SIDE, (ua, ub), joined_segments(segments))
     ua, ub, uu, ut = (np.r_[x, y] for x, y in zip((ua, ub, uu, ut), over))
     xa, xb, xu, xt = np.r_[xa, ua], np.r_[xb, ub], np.r_[xu, uu], np.r_[xt, ut]
     xv = (ids[xa], ids[xa + 1], ids[xb], ids[xb + 1])

@@ -1011,6 +1011,20 @@ class GeneratorTests(unittest.TestCase):
         self.assertTrue(list(self.triangles(scene, 'e2rf_lens_yellow')))
         self.assertTrue(list(self.triangles(scene, 'e2rf_road')))
 
+    def test_a_tunnel_under_bridge_decks_is_a_road_under_them(self):
+        # 30.11: the Madison ramp under the Marquette Interchange (Milwaukee, 43.0375, -87.9275) is
+        # tagged tunnel=yes under the deck of the ramp over it; it was dug in, a tube under open air
+        tunnel = {'id': 't', 'nodes': ['a', 'b'], 'width': 8, 'points': [[100, 250, 0], [400, 250, 0]],
+                  'tags': {'highway': 'motorway_link', 'tunnel': 'yes', 'layer': '-1', 'sidewalk': 'no'}}
+        deck = {'id': 'd', 'nodes': ['c', 'e'], 'width': 10, 'points': [[80, 251, 12], [420, 251, 12]],
+                'tags': {'highway': 'motorway_link', 'bridge': 'yes', 'layer': '1', 'sidewalk': 'no'}}
+        scene = self.build([{'roads': [tunnel, deck]}], land=False)[1]
+        self.assertFalse(list(self.triangles(scene, 'e2rf_lens_yellow')), 'no tube, no lights in it')
+        # a deck that crosses it at one place only leaves it a tunnel
+        across = dict(deck, points=[[250, 100, 12], [250, 400, 12]])
+        scene = self.build([{'roads': [tunnel, across]}], land=False)[1]
+        self.assertTrue(list(self.triangles(scene, 'e2rf_lens_yellow')))
+
     def test_a_tunnel_under_a_house_or_level_with_the_ground_is_a_ground_road(self):
         # 254 of Kyiv's 303 tunnels are arches through houses tagged tunnel=yes: each got a
         # concrete tube inside the house and a portal out of both walls. An underpass a pack
