@@ -24,7 +24,7 @@ import shapely
 from shapely.geometry import LineString, MultiPoint, Point
 from shapely.ops import transform
 
-VERSION = 'fast-50'         # source index cache: ramps split within SPLIT_REACH are side by side (fast_profile.near_kin)
+VERSION = 'fast-52'         # source index cache: near_kin and sibling_approach count from the overlap (fast_profile)
 GEOMETRY = 'fast-33'         # mesh/material semantics; bump to reject tiles built by older code
 TILE = 500.0
 ROAD_LIFT = 0.12            # road surface over its profile (the ground mesh sits 0.25 under the DEM)
