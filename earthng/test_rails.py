@@ -216,6 +216,20 @@ class SolveTests(unittest.TestCase):
         self.assertEqual(top[1], fast_profile.TRAM_GRADE)
         self.assertAlmostEqual(top[3], .13, msg='its hill where the DEM is steeper')
 
+    def test_a_streetcar_is_neither_over_nor_under_its_street(self):
+        # 30.11, Saint Paul Avenue's bridge and the Hop's: mapped as pieces ending apart, each one's
+        # bridge end stood as a deck over the other's approach and both dived 7 m (43.0348, -87.9105)
+        segs = [{'tags': {'railway': 'tram', 'bridge': 'yes'}}, {'tags': {'highway': 'tertiary'}},
+                {'tags': {'railway': 'rail'}}, {'tags': {'highway': 'motorway', 'bridge': 'yes'}}]
+        along, across = np.array([[1., .05]]), np.array([[0., 1.]])
+        east = np.array([[1., 0.]])
+        f = lambda a, b, d: bool(fast_profile.streetcar_in_street(segs, np.array([a]), np.array([b]), d, east)[0])
+        self.assertTrue(f(0, 1, along), 'the tram bridge and its street')
+        self.assertTrue(f(1, 0, along), 'the street bridge and its tram')
+        self.assertFalse(f(3, 0, across), 'a motorway over the tram')
+        self.assertFalse(f(0, 1, across), 'a tram bridge across a street')
+        self.assertFalse(f(2, 1, along), 'a railway beside a street')
+
     def test_station_headings_follow_each_segment(self):
         pos = np.array([[0., 0.], [10., 0.], [20., 0.], [5., 5.], [5., 15.]])
         same = np.array([True, True, False, True])

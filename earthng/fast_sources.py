@@ -24,7 +24,7 @@ import shapely
 from shapely.geometry import LineString, MultiPoint, Point
 from shapely.ops import transform
 
-VERSION = 'fast-48'         # source index cache: a tram bends and climbs as its streets (fast_profile.tram_rules)
+VERSION = 'fast-49'         # source index cache: a streetcar is neither over nor under its street (fast_profile.streetcar_in_street)
 GEOMETRY = 'fast-33'         # mesh/material semantics; bump to reject tiles built by older code
 TILE = 500.0
 ROAD_LIFT = 0.12            # road surface over its profile (the ground mesh sits 0.25 under the DEM)

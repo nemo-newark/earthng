@@ -418,6 +418,20 @@ def crossing_weights(rail, road, seg_a, seg_b, dir_a, dir_b):
     return np.where(crossing, RAIL_STIFF, 1.)
 
 
+def streetcar_in_street(segments, seg_a, seg_b, dir_a, dir_b):
+    """Which deck pairs (seg_a over seg_b, or under it) are a tram and the street it runs in: one
+    a tram, the other a road, their lines under CROSS_ANGLE apart. Neither is over the other. The
+    Hop streetcar's bridge over the Milwaukee River and Saint Paul Avenue's are mapped as pieces
+    ending a few metres apart, and each one's bridge end stood as a deck over the other's
+    approach: the street and the tracks dived a clearance under each other, 7 m below the ground
+    over 400 m (43.0348, -87.9105)."""
+    tram = np.array([seg['tags'].get('railway') == 'tram' for seg in segments], bool)
+    road = np.array([bool(seg['tags'].get('highway')) for seg in segments], bool)
+    pair = tram[seg_a] & road[seg_b] | road[seg_a] & tram[seg_b]
+    cos = np.abs((dir_a * dir_b).sum(1)) / np.maximum(np.linalg.norm(dir_a, axis=1) * np.linalg.norm(dir_b, axis=1), 1e-9)
+    return pair & (cos >= np.cos(np.radians(CROSS_ANGLE)))
+
+
 def station_headings(pos, same):
     """Each station's heading along its segment (to the next station, the last one's from the
     one before it)."""
@@ -824,6 +838,9 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
         genuine |= under_decks(pos_st, xa, xb, xu, xt, widths[seg_of[xa]] / 2,
                                lambda a, b: touching(int(seg_of[a]), int(seg_of[b])))
         xa, xb, xu, xt = xa[genuine], xb[genuine], xu[genuine], xt[genuine]
+        over = ~streetcar_in_street(segments, seg_of[xa], seg_of[xb], station_headings(pos_st, same)[xa],
+                                    pos_st[xb + 1] - pos_st[xb])
+        xa, xb, xu, xt = xa[over], xb[over], xu[over], xt[over]
     # The deck and the road under it share the clearance, each taking its part: a deck alone
     # lifted the full 6 m over a 24 m DEM that has no cutting (an 11 m hill at every short
     # overpass of the Tartu mnt), and a lower road tied to its own deck then raised it again.
