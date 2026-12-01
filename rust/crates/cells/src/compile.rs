@@ -514,6 +514,7 @@ impl Worker {
                         let num = |v, d| number(v, d).map_err(|_| anyhow!("a number Python reads differently"));
                         let height = py_max(2.5, py_min(850.0, num(get("height"), num(get("building:levels"), 3.0)? * 3.0)?));
                         let min_height = py_max(0.0, num(get("min_height"), num(get("building:min_level"), 0.0)? * 3.0)?);
+                        let (height, min_height) = skywalk_clearance(get("building"), height, min_height);
                         cell.buildings.push(Building { id, kind: kind.to_owned(), height, min_height, tags: tags.clone(), rings });
                     } else {
                         cell.areas.push(Area { id, kind: kind.to_owned(), tags: tags.clone(), rings });
@@ -650,4 +651,18 @@ mod tests {
         assert!(!keep_scenery("pin_site", Some(&json!({"buildings": false}))));
         assert!(keep_scenery("pin_site", Some(&json!({"cover": false}))));
     }
+}
+
+/// build_country.skywalk_clearance: a skywalk (building=bridge) hangs no lower than
+/// SKYWALK_CLEAR m and is at least SKYWALK_DEPTH tall (its underside was 2.5 m over Milwaukee's
+/// streets at one level up); any other building as given.
+const SKYWALK_CLEAR: f64 = 5.0;
+const SKYWALK_DEPTH: f64 = 3.0;
+
+fn skywalk_clearance(building: Option<&str>, height: f64, lifted: f64) -> (f64, f64) {
+    if building != Some("bridge") || lifted <= 0.0 {
+        return (height, lifted);
+    }
+    let lifted = py_max(lifted, SKYWALK_CLEAR);
+    (py_max(height, lifted + SKYWALK_DEPTH), lifted)
 }

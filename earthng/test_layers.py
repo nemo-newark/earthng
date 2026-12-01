@@ -305,3 +305,13 @@ class GeneratorTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SkywalkTests(unittest.TestCase):
+    def test_a_skywalk_clears_a_truck(self):
+        # 1.12, Milwaukee: one level up (building:min_level=1) hung a skywalk 2.5 m over State Street
+        import build_country
+        self.assertEqual(build_country.skywalk_clearance({'building': 'bridge'}, 6., 3.), (8., 5.))
+        self.assertEqual(build_country.skywalk_clearance({'building': 'bridge'}, 20., 7.), (20., 7.))
+        self.assertEqual(build_country.skywalk_clearance({'building': 'yes'}, 6., 3.), (6., 3.), 'a lifted part')
+        self.assertEqual(build_country.skywalk_clearance({'building': 'bridge'}, 6., 0.), (6., 0.), 'on the ground')
