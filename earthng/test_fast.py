@@ -562,6 +562,61 @@ class ProfileTests(unittest.TestCase):
         s, h = self.along(segs, prof)
         self.assertLess(100 - h[(s > 420) & (s < 580)].max(), fast_profile.UNDERPASS - 1)
 
+    def test_a_road_along_under_a_deck_gets_its_clearance(self):
+        # 30.11, the Marquette Interchange (Milwaukee, 43.0361, -87.9271): a road ran along under a
+        # flyover's deck, their centre lines never crossing; only the generator raised the deck, in
+        # one tile and not the next, and a ramp joined to it stepped 1.65 m at the tiles' edge
+        flat = lambda xy: np.full(len(xy), 100.)
+        xs = [0, 300, 400, 600, 700, 1000]
+        deck = self.chain(xs, lambda k: {'highway': 'motorway_link', **({'bridge': 'yes', 'layer': '1'} if k == 2 else {})})
+        for seg in deck:
+            seg['width'] = 9.
+        def lowest_clearance(offset):
+            road = [{'xy': [[420, offset], [580, offset]], 'nodes': [21, 22], 'tags': {'highway': 'primary'}, 'width': 8.}]
+            prof, _ = fast_profile.solve(deck + road, flat)
+            s, h = self.along(deck, prof)
+            over = h[(s >= 420) & (s <= 580)]
+            return over.min() - max(prof[len(deck)][1])
+        # under the deck itself (3 m off its line, within its 4.5 m half width): the whole clearance
+        self.assertGreaterEqual(lowest_clearance(3), fast_profile.CLEARANCE - .2)
+        # beside it, under its overhang only (the other carriageway's road of a dual bridge): not the
+        # clearance, the deck as a bridge stands over level ground anyway
+        self.assertLess(lowest_clearance(7), fast_profile.CLEARANCE - 2)
+
+    def test_a_street_that_ends_where_a_deck_begins_is_not_under_it(self):
+        # 30.11, the Marquette Interchange (ways 116930 and 208632): a layer-2 street ends where a
+        # layer-2 bridge begins, the two ends separate nodes at one place; taken for a street under
+        # the bridge it asked 12 m of it, and the tiles lifted 322 decks after it
+        street = [{'xy': [[0, 0], [300, 0]], 'nodes': [1, 2], 'tags': {'highway': 'tertiary', 'layer': '2'}, 'width': 12.}]
+        deck = [{'xy': [[300.2, 0], [400, 0]], 'nodes': [3, 4], 'tags': {'highway': 'tertiary', 'bridge': 'yes', 'layer': '2'}, 'width': 12.},
+                {'xy': [[400, 0], [700, 0]], 'nodes': [4, 5], 'tags': {'highway': 'tertiary'}, 'width': 12.}]
+        joined = fast_profile.joined_segments(street + deck)
+        self.assertTrue(joined(0, 1), 'ends 20 cm apart: one way carrying on')
+        self.assertTrue(joined(1, 2), 'a shared node')
+        self.assertFalse(joined(0, 2))
+
+    def test_a_tunnel_under_bridge_decks_is_solved_as_a_road(self):
+        # 30.11: the Madison ramp under the Marquette Interchange (Milwaukee, 43.0375, -87.9275):
+        # tagged tunnel=yes under the deck of the ramp over it, it was dived 5 m into the ground
+        flat = lambda xy: np.full(len(xy), 100.)
+        xs = [0, 300, 400, 650, 700, 1000]
+        segs = self.chain(xs, lambda k: {'highway': 'motorway_link', **({'tunnel': 'yes', 'layer': '-1'} if k == 2 else {})})
+        over = [{'xy': [[380, 1], [670, 1]], 'nodes': [21, 22], 'tags': {'highway': 'motorway_link', 'bridge': 'yes', 'layer': '1'},
+                 'width': 10.}]
+        kinds = np.array([{'road': 0, 'bridge': 1, 'tunnel': -1}[fast_profile.kind(s['tags'])] for s in segs + over])
+        self.assertEqual(fast_profile.tunnels_under_decks(segs + over, kinds).tolist(), [False, False, True, False, False, False])
+        prof = fast_profile.solve(segs + over, flat)[0]
+        s, h = self.along(segs, prof)
+        road = h[(s > 420) & (s < 630)]
+        # it shares the clearance with the deck as a road under a bridge does (a tunnel dived 6 m
+        # and pushed the deck up 6-8 m)
+        self.assertGreater(road.min(), 100 - fast_profile.CLEARANCE / 2 - .5, 'not dived into the ground')
+        self.assertGreaterEqual(min(prof[len(segs)][1]) - road.max(), fast_profile.CLEARANCE - .2)
+        # under a deck that crosses it at one place, a tunnel stays one
+        across = [dict(over[0], xy=[[525, -150], [525, 150]])]
+        kinds = np.array([{'road': 0, 'bridge': 1, 'tunnel': -1}[fast_profile.kind(s['tags'])] for s in segs + across])
+        self.assertFalse(fast_profile.tunnels_under_decks(segs + across, kinds).any())
+
     def test_an_arch_tagged_as_a_tunnel_is_not_dug_into_its_yard(self):
         # the houses are not known to the solve: a short tunnel, or a yard's way, keeps the soft pull
         flat = lambda xy: np.full(len(xy), 100.)
