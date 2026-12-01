@@ -1228,6 +1228,19 @@ class GeneratorTests(unittest.TestCase):
         self.assertGreaterEqual(deck_over(21), 26, 'an old pack\'s metre under the soffit: raised to the clearance')
         self.assertLess(deck_over(21), 28)
 
+    def test_a_field_track_under_a_deck_does_not_raise_it(self):
+        # 30.11, West College Avenue (Milwaukee, 42.9303, -87.9235): a highway=track 3.4 m under its
+        # bridge raised it in the tile that held the track and not in the next, a 1.4 m step at the
+        # tiles' edge; the pack solves no field track, so no tile lifts a deck for one
+        pause = self.lua.eval('function() end')
+        deck = {'id': 'd', 'nodes': ['a', 'b'], 'width': 8, 'tags': {'highway': 'secondary', 'bridge': 'yes', 'layer': '1'},
+                'points': [[k * 10, 0, 23] for k in range(21)]}
+        track = {'id': 'track:t', 'nodes': ['c', 'e'], 'width': 3.2, 'tags': {'highway': 'track'}, 'track': True,
+                 'points': line(100, -150, 100, 150, 20)}
+        table = self.table([deck, track])
+        self.generator.liftDecks(table, pause, True)
+        self.assertAlmostEqual(max(p[3] for p in table[1]['points'].values()), 23, delta=.01)
+
     def test_a_deck_running_downhill_from_its_end_gets_no_step(self):
         # Bern, 46.9718 7.4183: a bridge 16 % down from its abutment and never raised was taken
         # for a clearance ramp, and the eased curve ran out in a 6 m step in the deck

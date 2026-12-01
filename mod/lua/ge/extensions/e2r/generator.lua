@@ -15131,7 +15131,11 @@ local function liftDecks(roads, pause, realStyle)
         end
       end
       for _, m in ipairs(meta) do
-        if m.level >= 0 and m.level < level and #m.points >= 2 then
+        -- a field track (highway=track, a path line drawn as a road) is no road a deck clears: the
+        -- pack does not solve it, and the tile that held one under West College Avenue's bridge
+        -- (Milwaukee, 42.9303, -87.9235) raised the bridge 2.7 m and the next tile did not, a step
+        -- of 1.4 m at their edge
+        if m.level >= 0 and m.level < level and #m.points >= 2 and not m.road.track then
           local reach = m.width / 2
           for i = 2, #m.points do
             local a, b = m.points[i - 1], m.points[i]
