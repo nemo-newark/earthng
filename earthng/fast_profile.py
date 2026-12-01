@@ -114,37 +114,79 @@ def joined_segments(segments, touch=1.):
     return joined
 
 
-# Two ramps that split within SPLIT_REACH m of each other are side by side, never one under the
+# Two roads joined by less than SPLIT_REACH m of road are side by side, never one under the
 # other's deck: a clearance of 6 m in 60 m is a 10 % grade on both (near_kin).
 SPLIT_REACH = 60.
 
 
 def near_kin(segments, joined, reach=SPLIT_REACH):
-    """joined(a, b), or a and b both share a node with a third segment shorter than reach: at
-    Howard Avenue over the Lake Parkway (Milwaukee, 42.9740, -87.8813) a two-lane ramp split from a
-    one-lane one and went onto its bridge 8 m on, the other running beside it 4 m away. The bridge
-    stood as a deck over the other ramp, which dropped 2.6 m in 8 m while the bridge's approach rose
-    2.5 m, and the deck's edge wall stood in its lane."""
+    """joined(a, b), or a road of segments joined end to end (shared nodes) leads from a to b with
+    less than reach m of segments between them: at Howard Avenue over the Lake Parkway (Milwaukee,
+    42.9740, -87.8813) a two-lane ramp split from a one-lane one and went onto its bridge 8 m on,
+    the other running beside it 4 m away. The bridge stood as a deck over the other ramp, which
+    dropped 2.6 m in 8 m while the bridge's approach rose 2.5 m, and the deck's edge wall stood in
+    its lane. At the Stadium Interchange (43.0325, -87.9739) an on-ramp ran in beside the freeway's
+    bridge over Yount Drive, 34 m of its own bridge and the freeway between them: 34 % ramps."""
+    import heapq
     by_node = {}
     for k, seg in enumerate(segments):
         for n in seg['nodes']:
             by_node.setdefault(n, set()).add(k)
+    lengths = {}
     def length(k):
-        xy = np.asarray(segments[k]['xy'], float)
-        return float(np.hypot(*np.diff(xy, axis=0).T).sum())
-    short = {}
+        if k not in lengths:
+            xy = np.asarray(segments[k]['xy'], float)
+            lengths[k] = float(np.hypot(*np.diff(xy, axis=0).T).sum())
+        return lengths[k]
     def kin(a, b):
         if joined(a, b):
             return True
-        na = {k for n in segments[a]['nodes'] for k in by_node.get(n, ())} - {a}
-        nb = {k for n in segments[b]['nodes'] for k in by_node.get(n, ())} - {b}
-        for k in na & nb:
-            if k not in short:
-                short[k] = length(k) < reach
-            if short[k]:
-                return True
+        # the shortest run of segments between them, each one's length counted
+        best, todo = {a: 0.}, [(0., a)]
+        while todo:
+            cost, k = heapq.heappop(todo)
+            if cost > best.get(k, np.inf):
+                continue
+            for n in segments[k]['nodes']:
+                for j in by_node.get(n, ()):
+                    if j == b:
+                        return True
+                    c = cost + length(j)
+                    if c < reach and c < best.get(j, np.inf):
+                        best[j] = c
+                        heapq.heappush(todo, (c, j))
         return False
     return kin
+
+
+# A road that joins a bridge of the deck's own level within SIDE_REACH m of the deck's edge is
+# that bridge's approach, beside the deck (sibling_approach): 6 m in so little is no grade.
+SIDE_REACH = 15.
+
+
+def sibling_approach(segments, levels, reach):
+    """approach(deck, road): road shares a node with another segment of the deck's level (a
+    bridge beside it), at a node within reach[deck] m of the deck's line. At the Stadium
+    Interchange (Milwaukee, 43.0325, -87.9739) an off-ramp crosses Yount Drive on its own bridge
+    beside the freeway's; its approach began 7 m from the freeway's bridge, inside its half width,
+    and stood as a road under it: the ramp's bridge fell 34 % to dive the clearance."""
+    by_node, at = {}, {}
+    for k, seg in enumerate(segments):
+        for end, n in zip((seg['xy'][0], seg['xy'][-1]), seg['nodes']):
+            by_node.setdefault(n, set()).add(k)
+            at[n] = np.asarray(end, float)
+    def off(deck, p):
+        xy = np.asarray(segments[deck]['xy'], float)
+        u, d = xy[:-1], xy[1:] - xy[:-1]
+        t = np.clip(((p - u) * d).sum(1) / np.maximum((d * d).sum(1), 1e-9), 0, 1)
+        return float(np.min(np.hypot(*(u + d * t[:, None] - p).T)))
+    def approach(deck, road):
+        for n in segments[road]['nodes']:
+            if any(j != road and j != deck and levels[j] == levels[deck] for j in by_node.get(n, ())) \
+                    and off(deck, at[n]) <= reach[deck]:
+                return True
+        return False
+    return approach
 
 
 def stations_under_decks(pos, seg_of, tunnel, segments, kinds):
@@ -764,8 +806,9 @@ def solve(segments, sample, iterations=400, tol=1e-3, emit=None):
         genuine = np.array([verdict[u, w] for u, w in zip(seg_of[xa].tolist(), seg_of[xb].tolist())], bool)
         # and a road that runs under the deck itself, its centre line crossing or not
         touching = near_kin(segments, joined_segments(segments))
+        sibling = sibling_approach(segments, levels, widths / 2 + SIDE_REACH)
         genuine |= under_decks(pos_st, xa, xb, xu, xt, widths[seg_of[xa]] / 2,
-                               lambda a, b: touching(int(seg_of[a]), int(seg_of[b])))
+                               lambda a, b: touching(int(seg_of[a]), int(seg_of[b])) or sibling(int(seg_of[a]), int(seg_of[b])))
         xa, xb, xu, xt = xa[genuine], xb[genuine], xu[genuine], xt[genuine]
     # The deck and the road under it share the clearance, each taking its part: a deck alone
     # lifted the full 6 m over a 24 m DEM that has no cutting (an 11 m hill at every short

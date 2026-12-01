@@ -197,6 +197,19 @@ class ProfileTests(unittest.TestCase):
         self.assertTrue(kin(0, 1))
         self.assertFalse(kin(4, 5), 'two roads 100 m apart along the road between them')
 
+    def test_a_road_joining_a_bridge_beside_a_deck_is_its_approach(self):
+        # 1.12, the Stadium Interchange (43.0325, -87.9739): an off-ramp's approach began 7 m from
+        # the freeway's bridge, at the ramp's own bridge beside it
+        segs = [{'nodes': [1, 2], 'xy': [[0, 0], [15, 4]]},           # the freeway's bridge
+                {'nodes': [3, 4], 'xy': [[-1, -6], [14, -3]]},        # the ramp's bridge beside it
+                {'nodes': [4, 5], 'xy': [[14, -3], [300, -240]]},     # the ramp's approach
+                {'nodes': [6, 7], 'xy': [[7, 40], [7, 80]]}]          # a road far off, onto a bridge
+        segs.append({'nodes': [7, 8], 'xy': [[7, 80], [7, 90]]})
+        levels = np.array([1, 1, 0, 0, 1])
+        sib = fast_profile.sibling_approach(segs, levels, np.full(5, 9.1 + fast_profile.SIDE_REACH))
+        self.assertTrue(sib(0, 2), 'the ramp beside the deck')
+        self.assertFalse(sib(0, 3), 'its bridge is 76 m from the deck')
+
     @staticmethod
     def chain(xs, tags_at=lambda k: {}):
         """Straight road split into segments at xs (shared nodes 1..n)."""
