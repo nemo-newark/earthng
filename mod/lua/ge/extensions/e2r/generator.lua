@@ -2606,6 +2606,8 @@ end
 -- roof(x, y, pad): the highest outside of a roof whose plan, grown by pad m, holds (x, y), and
 -- whether (x, y) is at a mouth (within TUBE_COVER.mouth m of a tube's open end, along the road).
 -- VEG.gridOverTube lays the ground on the roof there instead of opening it; a mouth keeps its hole.
+-- At a mouth roof also gives the place's along (from the open end, into the tube), its side from
+-- the road's line and the opening's half width (the walls' inner faces).
 ROADS.TUBE_COVER = {cover = .05, mouth = 4, join = 1, pad = 3}
 function ROADS.tubeRoofOf(strips, volumes, bins, BIN)
   local spec, portal = ROADS.TUBE_COVER, ROADS.portal
@@ -2620,7 +2622,7 @@ function ROADS.tubeRoofOf(strips, volumes, bins, BIN)
         local p, q = e[1], e[2]
         local dx, dy = q[1] - p[1], q[2] - p[2]
         local len = math.sqrt(dx * dx + dy * dy)
-        if len > EPS then ends[#ends + 1] = {p[1], p[2], dx / len, dy / len, half} end
+        if len > EPS then ends[#ends + 1] = {p[1], p[2], dx / len, dy / len, half, half - portal.shell} end
       end
     end
   end
@@ -2655,7 +2657,7 @@ function ROADS.tubeRoofOf(strips, volumes, bins, BIN)
     for _, m in ipairs(mouths) do
       local ex, ey = x - m[1], y - m[2]
       local along, side = ex * m[3] + ey * m[4], math.abs(ex * m[4] - ey * m[3])
-      if along > -pad and along < spec.mouth and side < m[5] + pad then return best, true end
+      if along > -pad and along < spec.mouth and side < m[5] + pad then return best, true, along, side, m[6] end
     end
     return best, false
   end
@@ -14487,25 +14489,41 @@ end
 -- (not only within pad of it), where the roof outranks a road beside the tube.
 function VEG.gridOverTube(o, x, y)
   local spec = ROADS.TUBE_COVER
-  local roof, mouth = nil, false
-  if o.roof then roof, mouth = o.roof(x, y, spec.pad) end
+  local roof, mouth, along = nil, false, nil
+  if o.roof then roof, mouth, along = o.roof(x, y, spec.pad) end
   if not roof then return nil, o.tube(x, y, o.raw(x, y)), false, false end
   local own = o.roof(x, y, 0) ~= nil
-  if mouth then
-    -- (the engine leaves out the square whose south-west corner is a hole: the square's own
-    -- middle, grown by half its diagonal, against the tube's plan)
-    -- A hole keeps a height: the drawn squares that meet it reach it. In the tube's plan that is
-    -- the roof's, the ground over it; outside, in the cut before the portal, the ground's own
-    -- under the road ('cut': VEG.groundGridSample gives it): one at the roof's there stood a
-    -- square 4.6 m over I-43's lane before the portal (42.9626, -87.9353).
-    local half = VEG.GRID.step / 2
-    if o.roof(x + half, y + half, half * 1.42) then
-      if own then return roof + spec.cover, true, true, own end
-      return nil, 'cut', true, own
+  -- (the engine leaves out the square whose south-west corner is a hole)
+  local cut = mouth and VEG.mouthSquare(o, x, y, VEG.GRID.step)
+  -- A hole keeps a height: the drawn squares that meet it reach it. In the tube's plan and beside
+  -- it that is the roof's, the ground over it; before the portal the ground's own under the road
+  -- ('cut': VEG.groundGridSample gives it): one at the roof's there stood a square 4.6 m over
+  -- I-43's lane before the portal (42.9626, -87.9353). Beside the tube the ground lies on the roof
+  -- at a mouth too: one down to the road's there ran a square from the roof through the tube by its
+  -- wall (42.9623, -87.9358, in game).
+  if own or not mouth or along > 0 then return roof + spec.cover, cut, mouth and own, own end
+  if cut then return nil, 'cut', true, own end
+  return nil, false, true, own
+end
+-- Whether the square with its south-west corner at (x, y) crosses a mouth's opening: a corner in
+-- the tube's plan and one before the portal, between the walls or a square past them (the ground
+-- there takes the road's height before the portal: a square from it to the roof ran into the
+-- tube by its wall, 42.9625, -87.9352). The engine leaves the square out
+-- (VEG.gridOverTube makes its corner a hole). A square across the tube's side wall is drawn: its
+-- corners are on the roof and beside it, both at the roof's height; one cut there opened the
+-- ground beside the portal to the sky (42.9604, -87.9340, in game).
+function VEG.mouthSquare(o, x, y, step)
+  local inTube, before = false, false
+  for _, c in ipairs({{0, 0}, {step, 0}, {0, step}, {step, step}}) do
+    local cx, cy = x + c[1], y + c[2]
+    if o.roof(cx, cy, 0) then
+      inTube = true
+    else
+      local roof, mouth, along, side, open = o.roof(cx, cy, step)
+      if roof and mouth and along <= 0 and side < open + step then before = true end
     end
-    return nil, false, true, own
   end
-  return roof + spec.cover, false, false, own
+  return inTube and before
 end
 -- A sample's height (VEG.groundGridSample) no higher than a road on the ground within its half
 -- width and UNDER_ROAD m: a square is 2 m, so one with a corner over a road's surface reached it
@@ -14520,6 +14538,14 @@ end
 -- mouth (VEG.gridOverTube's third value) the tunnel's own road counts too: the open cut before the
 -- portal had the ground 2.4 m over I-41's lane (42.9605, -87.9341).
 VEG.UNDER_ROAD = 2.9
+-- A road's point under a tube's roof, in its plan: the road runs on into the tube untagged (I-43's
+-- way before the Mitchell Interchange's tube, 3.5 m under its roof: the ground beside the tube came
+-- down to it and a square ran from the roof through the tube by its wall, 42.9623, -87.9358).
+-- A road's end (pad > 0) at a portal: the ground beyond the end, beside the tube, is the roof's.
+function VEG.inTube(o, x, y, h, pad)
+  local top = o.roof and o.roof(x, y, pad or 0)
+  return top ~= nil and h < top - 1
+end
 function VEG.gridUnderRoad(o, x, y, z, roof, mouth)
   local bins = o.segmentBins
   if not bins then return z end
@@ -14532,7 +14558,7 @@ function VEG.gridUnderRoad(o, x, y, z, roof, mouth)
       local r = s.width / 2 + VEG.UNDER_ROAD
       if ex * ex + ey * ey < r * r then
         local h = (a[3] or z) + t * ((b[3] or z) - (a[3] or z)) + lift
-        if h < z and not (roof and h < roof - 1) then z = h end
+        if h < z and not (roof and h < roof - 1) and not VEG.inTube(o, a[1] + t * s.dx, a[2] + t * s.dy, h, (t <= 0 or t >= 1) and ROADS.TUBE_COVER.pad or 0) then z = h end
       end
     end
   end
