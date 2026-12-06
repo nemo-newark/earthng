@@ -474,6 +474,16 @@ class GroundBlockTests(unittest.TestCase):
         self.assertNotEqual(out.l(31, 30), self.turf.HOLE_LAYER)
         self.assertIsNotNone(out.z(31, 30))
 
+    def test_a_block_whose_holes_changed_is_written_whole(self):
+        # (a patch's setMaterialIdx left a tunnel's mouth shut in game until the next whole write)
+        self.turf.takeGround('a', self.grid(40, 40, 40, 100.0))
+        layers0 = self.lua.eval('function(turf) local _, l = turf.gatherGround(0, 0); local t = {} for k, v in ipairs(l) do t[k] = v end return t end')(self.turf)
+        self.turf.takeGround('a', self.grid(40, 40, 40, 100.0, hole=(10, 10)))
+        layers1 = self.lua.eval('function(turf) local _, l = turf.gatherGround(0, 0); local t = {} for k, v in ipairs(l) do t[k] = v end return t end')(self.turf)
+        self.assertTrue(self.turf.holesChanged(layers0, layers1))
+        self.assertTrue(self.turf.holesChanged(layers1, layers0), 'a hole gone too')
+        self.assertFalse(self.turf.holesChanged(layers1, layers1))
+
     def test_a_hole_where_another_tile_has_ground_stays_ground(self):
         # two tiles share their edge row: one's hole there is the other's ground
         self.turf.takeGround('a', self.grid(40, 40, 40, 100.0, hole=(20, 10)))
