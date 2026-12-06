@@ -7574,6 +7574,36 @@ function DETAIL.arrows(ctx)
   return painted
 end
 
+-- Whether a traffic island (ring) is a bridge's: its middle lies on an at-grade carriageway's
+-- lanes (more than `lanes` m inside its edge) and a bridge comes within `reach` m of it. OSM seldom
+-- tags an island on a deck with its layer: laid on the road under it, it was a raised kerb and lawn
+-- across a motorway's lanes (I-43 under West Wisconsin Avenue, Milwaukee, 43.0387, -87.9254).
+-- ROADS.island draws such an island on neither.
+function ROADS.islandOfBridge(ring, roads, reach, lanes)
+  local cx, cy = 0, 0
+  for _, p in ipairs(ring) do cx, cy = cx + p[1], cy + p[2] end
+  cx, cy = cx / #ring, cy / #ring
+  local onLanes, nearBridge = false, false
+  for _, road in ipairs(roads or NONE) do
+    local tags = road.tags or NONE
+    local bridge, tunnel = ROADS.bridge(tags), ROADS.tunnel(tags)
+    if (bridge and not nearBridge) or (not bridge and not tunnel and not onLanes) then
+      local ps, half = road.points or NONE, (road.width or 7) / 2
+      for k = 1, #ps - 1 do
+        local a, b = ps[k], ps[k + 1]
+        local sx, sy = b[1] - a[1], b[2] - a[2]
+        local l2 = sx * sx + sy * sy
+        local t = l2 > EPS and math.max(0, math.min(1, ((cx - a[1]) * sx + (cy - a[2]) * sy) / l2)) or 0
+        local d = math.sqrt((cx - a[1] - t * sx) ^ 2 + (cy - a[2] - t * sy) ^ 2)
+        if bridge and d < half + reach then nearBridge = true; break end
+        if not bridge and tags.highway ~= nil and d < half - lanes then onLanes = true; break end
+      end
+    end
+    if onLanes and nearBridge then return true end
+  end
+  return false
+end
+
 -- Raised traffic islands (OSM area:highway=traffic_island, traffic_calming=island areas): a
 -- `height` m slab over the road beside it, its rim a curb face down to `sink` under the road.
 -- Grass on top when tagged so or bigger than `paved` m2, else sett paving. ctx: roads (the
@@ -7601,33 +7631,7 @@ function ROADS.island(ctx, area)
     end
   end
   if #segments == 0 then return end      -- an island off every road (a pedestrian area's)
-  -- An island whose middle lies on an at-grade carriageway's lanes, with a bridge within reach,
-  -- is the bridge's (OSM seldom tags an island on a deck with its layer): laid on the road under
-  -- it, it was a raised kerb and lawn across a motorway's lanes (I-43 under West Wisconsin
-  -- Avenue, Milwaukee, 43.0387, -87.9254). Not drawn on the road below.
-  do
-    local cx, cy = 0, 0
-    for _, p in ipairs(ring) do cx, cy = cx + p[1], cy + p[2] end
-    cx, cy = cx / #ring, cy / #ring
-    local onLanes, nearBridge = false, false
-    for _, road in ipairs(ctx.roads or NONE) do
-      local tags = road.tags or NONE
-      local bridge, tunnel = ROADS.bridge(tags), ROADS.tunnel(tags)
-      if (bridge and not nearBridge) or (not bridge and not tunnel and not onLanes) then
-        local ps, half = road.points or NONE, (road.width or 7) / 2
-        for k = 1, #ps - 1 do
-          local a, b = ps[k], ps[k + 1]
-          local sx, sy = b[1] - a[1], b[2] - a[2]
-          local l2 = sx * sx + sy * sy
-          local t = l2 > EPS and math.max(0, math.min(1, ((cx - a[1]) * sx + (cy - a[2]) * sy) / l2)) or 0
-          local d = math.sqrt((cx - a[1] - t * sx) ^ 2 + (cy - a[2] - t * sy) ^ 2)
-          if bridge and d < half + r then nearBridge = true; break end
-          if not bridge and tags.highway ~= nil and d < half - shape.lanes then onLanes = true; break end
-        end
-      end
-      if onLanes and nearBridge then return end
-    end
-  end
+  if ROADS.islandOfBridge(ring, ctx.roads, r, shape.lanes) then return end
   local function roadAt(x, y)
     local best, z = math.huge, 0
     for _, s in ipairs(segments) do
@@ -19081,6 +19085,170 @@ function ROADS.dropEndStubs(m)
   end
 end
 
+-- The way a deck carries on as, at a node where the two meet and nothing else does, is no other
+-- carriageway beside it: the last 2 m of a parapet lie within reach of that way's first point, and
+-- a bridge mapped in pieces had a gap in its parapet and its face at every joint. The two must
+-- leave the node in opposite directions (ROADS.endDirection): two ways that both arrive from one
+-- side are a merge (or a split) whose third way the tile does not hold (it lies over the tile's
+-- edge), and their inner parapets stood across the merged lanes (I-94 southbound by the Menomonee,
+-- Milwaukee, 43.0312, -87.9228). {strip = {other = true}} of the strips.
+function ROADS.carriesOn(strips)
+  local carriesOn, at, ends = {}, {}, {}
+  for _, strip in ipairs(strips) do
+    local nodes = strip.road and strip.road.nodes or NONE
+    for e = 1, 2 do
+      if nodes[e] ~= nil then
+        local id = tostring(nodes[e])
+        local list = at[id] or {}
+        at[id], list[#list + 1] = list, strip
+        local el = ends[id] or {}
+        ends[id], el[#el + 1] = el, e
+      end
+    end
+  end
+  for id, list in pairs(at) do
+    if #list == 2 and list[1] ~= list[2] then
+      local ax, ay = ROADS.endDirection(list[1], ends[id][1])
+      local bx, by = ROADS.endDirection(list[2], ends[id][2])
+      if not ax or not bx or ax * bx + ay * by < -.5 then
+        for n = 1, 2 do
+          local a, b = list[n], list[3 - n]
+          carriesOn[a] = carriesOn[a] or {}
+          carriesOn[a][b] = true
+        end
+      end
+    end
+  end
+  return carriesOn
+end
+
+-- the unit direction from a strip's end e (1, 2) into the strip, over 5 m or its whole length
+function ROADS.endDirection(strip, e)
+  local pts = strip.points or NONE
+  if #pts < 2 then return nil end
+  local first, last, step = 1, #pts, 1
+  if e == 2 then first, last, step = #pts, 1, -1 end
+  local o, q = pts[first], nil
+  for i = first + step, last, step do
+    q = pts[i]
+    if (q[1] - o[1]) ^ 2 + (q[2] - o[2]) ^ 2 >= 25 then break end
+  end
+  local dx, dy = q[1] - o[1], q[2] - o[2]
+  local l = math.sqrt(dx * dx + dy * dy)
+  if l < EPS then return nil end
+  return dx / l, dy / l
+end
+
+-- Two decks that part at a shared node (a ramp leaving a motorway's bridge, a motorway's
+-- bridge splitting in two) meet at one height there (equalize), but each is lifted on its
+-- own profile, and for their first metres they still overlap in plan: the lower one's
+-- asphalt lay under the higher one's lanes, a ledge of 0.4-0.6 m across them (I-43/I-94
+-- north and south of the Menomonee, Milwaukee, 43.0286, -87.9225 and 43.0253, -87.9218).
+-- Near the node both get a point every `step` m; from the node on, while a point of one lies
+-- on the other's surface in plan (and within `near` m of its height), it is raised to it,
+-- never lowered, and the sweep lets it part at its grade once the two are apart. liftDecks runs it again at the end:
+-- the two carriageways of a dual bridge are raised to each other below (a group), which
+-- lifted a motorway 0.7 m over the ramp leaving it.
+-- meta: liftDecks' decks; equalize(), sweep(m): its steps, run after each pass; pause().
+function ROADS.splitDecks(meta, equalize, sweep, pause)
+  local sp = ROADS.span.split
+  if not sp then return end
+  local pairs_ = {}
+  for _, m in ipairs(meta) do
+    local mn = m.road.nodes or {}
+    if m.level > 0 and #m.points >= 2 and mn[1] ~= nil then
+      for _, o in ipairs(meta) do
+        local on = o.road.nodes or {}
+        if o ~= m and o.level > 0 and #o.points >= 2 and on[1] ~= nil then
+          local fromEnd = {false, false}
+          for e = 1, 2 do
+            local id = mn[e] ~= nil and tostring(mn[e])
+            if id and (tostring(on[1]) == id or (on[2] ~= nil and tostring(on[2]) == id)) then fromEnd[e] = true end
+          end
+          if fromEnd[1] or fromEnd[2] then pairs_[#pairs_ + 1] = {m, o, fromEnd} end
+        end
+      end
+    end
+  end
+  if #pairs_ > 0 then
+    for _, pr in ipairs(pairs_) do ROADS.densifyNearEnds(pr[1], pr[3]) end
+    for _pass = 1, 2 do
+      for _, pr in ipairs(pairs_) do
+        local m, o, fromEnd = pr[1], pr[2], pr[3]
+        local total = m.dist[#m.dist]
+        local overlap = (m.width + o.width) / 2 - sp.margin
+        -- from the shared end for as long as the two overlap (a ramp may run under the
+        -- motorway's edge for 80 m and more)
+        for e = 1, 2 do
+          if fromEnd[e] then
+            local first, last, step = 1, #m.points, 1
+            if e == 2 then first, last, step = #m.points, 1, -1 end
+            for i = first, last, step do
+              local p = m.points[i]
+              local s = e == 1 and m.dist[i] or total - m.dist[i]
+              if s > sp.reach then break end
+              local z, d = ROADS.deckHeightAt(o, p[1], p[2])
+              if not z or d > overlap then break end
+              if z > p[3] and z - p[3] < sp.near then p[3] = z end
+            end
+          end
+        end
+      end
+      for _hop = 1, 24 do
+        local moved = equalize()
+        for _, m in ipairs(meta) do
+          if m.level >= 0 and #m.points >= 2 and sweep(m) then moved = true end
+        end
+        if not moved then break end
+      end
+    end
+    pause()
+  end
+end
+
+-- ROADS.splitDecks: a point every ROADS.span.split.step m of deck m's line within its `reach` of
+-- each end that is shared (fromEnd[1], fromEnd[2]), its base and distances with it.
+function ROADS.densifyNearEnds(m, fromEnd)
+  local sp = ROADS.span.split
+  local pts, base, dist = m.points, m.base, m.dist
+  local total = dist[#dist]
+  local outP, outB = {pts[1]}, {base[1]}
+  for i = 2, #pts do
+    local a, b = pts[i - 1], pts[i]
+    local s0, s1 = dist[i - 1], dist[i]
+    local near0 = fromEnd[1] and s0 < sp.reach or fromEnd[2] and total - s1 < sp.reach
+    local n = near0 and math.floor((s1 - s0) / sp.step) or 0
+    for k = 1, n do
+      local f = k / (n + 1)
+      outP[#outP + 1] = {a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f}
+      outB[#outB + 1] = base[i - 1] + (base[i] - base[i - 1]) * f
+    end
+    outP[#outP + 1], outB[#outB + 1] = b, base[i]
+  end
+  if #outP == #pts then return end
+  for i = 1, #outP do pts[i], base[i] = outP[i], outB[i] end
+  local d = {0}
+  for i = 2, #pts do d[i] = d[i - 1] + math.sqrt((pts[i][1] - pts[i - 1][1]) ^ 2 + (pts[i][2] - pts[i - 1][2]) ^ 2) end
+  m.dist = d
+end
+
+-- ROADS.splitDecks: the height of deck o's line at its point nearest (x, y), and how far that is.
+function ROADS.deckHeightAt(o, x, y)
+  local pts, best, bestD = o.points
+  for i = 2, #pts do
+    local a, b = pts[i - 1], pts[i]
+    local dx, dy = b[1] - a[1], b[2] - a[2]
+    local l2 = dx * dx + dy * dy
+    if l2 > EPS then
+      local t = math.max(0, math.min(1, ((x - a[1]) * dx + (y - a[2]) * dy) / l2))
+      local qx, qy = a[1] + dx * t, a[2] + dy * t
+      local d2 = (x - qx) ^ 2 + (y - qy) ^ 2
+      if not bestD or d2 < bestD then bestD, best = d2, a[3] + (b[3] - a[3]) * t end
+    end
+  end
+  return best, bestD and math.sqrt(bestD)
+end
+
 local function liftDecks(roads, pause, realStyle)
   local bridges, spans = false, false
   for _, road in ipairs(roads or {}) do
@@ -19351,109 +19519,7 @@ local function liftDecks(roads, pause, realStyle)
       end
     end
   end
-  -- Two decks that part at a shared node (a ramp leaving a motorway's bridge, a motorway's
-  -- bridge splitting in two) meet at one height there (equalize), but each is lifted on its
-  -- own profile, and for their first metres they still overlap in plan: the lower one's
-  -- asphalt lay under the higher one's lanes, a ledge of 0.4-0.6 m across them (I-43/I-94
-  -- north and south of the Menomonee, Milwaukee, 43.0286, -87.9225 and 43.0253, -87.9218).
-  -- Near the node both get a point every `step` m; from the node on, while a point of one lies
-  -- on the other's surface in plan (and within `near` m of its height), it is raised to it,
-  -- never lowered, and the sweep lets it part at its grade once the two are apart. Run again at the end:
-  -- the two carriageways of a dual bridge are raised to each other below (a group), which
-  -- lifted a motorway 0.7 m over the ramp leaving it.
-  local function splitDecks()
-    local sp = ROADS.span.split
-    if not sp then return end
-    local function densify(m, fromEnd)
-      local pts, base, dist = m.points, m.base, m.dist
-      local total = dist[#dist]
-      local outP, outB = {pts[1]}, {base[1]}
-      for i = 2, #pts do
-        local a, b = pts[i - 1], pts[i]
-        local s0, s1 = dist[i - 1], dist[i]
-        local near0 = fromEnd[1] and s0 < sp.reach or fromEnd[2] and total - s1 < sp.reach
-        local n = near0 and math.floor((s1 - s0) / sp.step) or 0
-        for k = 1, n do
-          local f = k / (n + 1)
-          outP[#outP + 1] = {a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, a[3] + (b[3] - a[3]) * f}
-          outB[#outB + 1] = base[i - 1] + (base[i] - base[i - 1]) * f
-        end
-        outP[#outP + 1], outB[#outB + 1] = b, base[i]
-      end
-      if #outP == #pts then return end
-      for i = 1, #outP do pts[i], base[i] = outP[i], outB[i] end
-      local d = {0}
-      for i = 2, #pts do d[i] = d[i - 1] + math.sqrt((pts[i][1] - pts[i - 1][1]) ^ 2 + (pts[i][2] - pts[i - 1][2]) ^ 2) end
-      m.dist = d
-    end
-    local function surface(o, x, y)
-      local pts, best, bestD = o.points
-      for i = 2, #pts do
-        local a, b = pts[i - 1], pts[i]
-        local dx, dy = b[1] - a[1], b[2] - a[2]
-        local l2 = dx * dx + dy * dy
-        if l2 > EPS then
-          local t = math.max(0, math.min(1, ((x - a[1]) * dx + (y - a[2]) * dy) / l2))
-          local qx, qy = a[1] + dx * t, a[2] + dy * t
-          local d2 = (x - qx) ^ 2 + (y - qy) ^ 2
-          if not bestD or d2 < bestD then bestD, best = d2, a[3] + (b[3] - a[3]) * t end
-        end
-      end
-      return best, bestD and math.sqrt(bestD)
-    end
-    local pairs_ = {}
-    for _, m in ipairs(meta) do
-      local mn = m.road.nodes or {}
-      if m.level > 0 and #m.points >= 2 and mn[1] ~= nil then
-        for _, o in ipairs(meta) do
-          local on = o.road.nodes or {}
-          if o ~= m and o.level > 0 and #o.points >= 2 and on[1] ~= nil then
-            local fromEnd = {false, false}
-            for e = 1, 2 do
-              local id = mn[e] ~= nil and tostring(mn[e])
-              if id and (tostring(on[1]) == id or (on[2] ~= nil and tostring(on[2]) == id)) then fromEnd[e] = true end
-            end
-            if fromEnd[1] or fromEnd[2] then pairs_[#pairs_ + 1] = {m, o, fromEnd} end
-          end
-        end
-      end
-    end
-    if #pairs_ > 0 then
-      for _, pr in ipairs(pairs_) do densify(pr[1], pr[3]) end
-      for _pass = 1, 2 do
-        for _, pr in ipairs(pairs_) do
-          local m, o, fromEnd = pr[1], pr[2], pr[3]
-          local total = m.dist[#m.dist]
-          local overlap = (m.width + o.width) / 2 - sp.margin
-          -- from the shared end for as long as the two overlap (a ramp may run under the
-          -- motorway's edge for 80 m and more)
-          for e = 1, 2 do
-            if fromEnd[e] then
-              local first, last, step = 1, #m.points, 1
-              if e == 2 then first, last, step = #m.points, 1, -1 end
-              for i = first, last, step do
-                local p = m.points[i]
-                local s = e == 1 and m.dist[i] or total - m.dist[i]
-                if s > sp.reach then break end
-                local z, d = surface(o, p[1], p[2])
-                if not z or d > overlap then break end
-                if z > p[3] and z - p[3] < sp.near then p[3] = z end
-              end
-            end
-          end
-        end
-        for _hop = 1, 24 do
-          local moved = equalize()
-          for _, m in ipairs(meta) do
-            if m.level >= 0 and #m.points >= 2 and sweep(m) then moved = true end
-          end
-          if not moved then break end
-        end
-      end
-      pause()
-    end
-  end
-  splitDecks()
+  ROADS.splitDecks(meta, equalize, sweep, pause)
   -- Two carriageways of one bridge are separate OSM ways. Drawn apart, a median is two
   -- soffits and the two profiles drift by a few centimetres, which reads as a ridge.
   -- Same deck level, nearly parallel, a stable gap of at most 12 m: one group. A ramp
@@ -19733,7 +19799,7 @@ local function liftDecks(roads, pause, realStyle)
       easeSide(m, right, 1)
     end
   end
-  splitDecks()
+  ROADS.splitDecks(meta, equalize, sweep, pause)
   for _, m in ipairs(meta) do
     for i, p in ipairs(m.points) do
       local cap = m.base[i] + DECK_CLEAR.cap
@@ -21658,58 +21724,7 @@ local function build(cells, i, j, options)
       if n >= 2 and other.nodeA then binSegment(other, other.nodeA, pts[1], 1) end
       if n >= 2 and other.nodeB then binSegment(other, pts[n], other.nodeB, n - 1) end
     end
-    -- The way a deck carries on as, at a node where the two meet and nothing else does, is no
-    -- other carriageway beside it: the last 2 m of a parapet lie within reach of that way's first
-    -- point, and a bridge mapped in pieces had a gap in its parapet and its face at every joint.
-    -- The two must leave the node in opposite directions: two ways that both arrive from one side
-    -- are a merge (or a split) whose third way the tile does not hold (it lies over the tile's
-    -- edge), and their inner parapets stood across the merged lanes (I-94 southbound by the
-    -- Menomonee, Milwaukee, 43.0312, -87.9228).
-    local carriesOn = {}
-    do
-      local at, ends = {}, {}
-      -- the unit direction from a strip's end into the strip, over 5 m or its whole length
-      local function away(strip, e)
-        local pts = strip.points or NONE
-        if #pts < 2 then return nil end
-        local first, last, step = 1, #pts, 1
-        if e == 2 then first, last, step = #pts, 1, -1 end
-        local o, q = pts[first], nil
-        for i = first + step, last, step do
-          q = pts[i]
-          if (q[1] - o[1]) ^ 2 + (q[2] - o[2]) ^ 2 >= 25 then break end
-        end
-        local dx, dy = q[1] - o[1], q[2] - o[2]
-        local l = math.sqrt(dx * dx + dy * dy)
-        if l < EPS then return nil end
-        return dx / l, dy / l
-      end
-      for _, strip in ipairs(strips) do
-        local nodes = strip.road and strip.road.nodes or NONE
-        for e = 1, 2 do
-          if nodes[e] ~= nil then
-            local id = tostring(nodes[e])
-            local list = at[id] or {}
-            at[id], list[#list + 1] = list, strip
-            local el = ends[id] or {}
-            ends[id], el[#el + 1] = el, e
-          end
-        end
-      end
-      for id, list in pairs(at) do
-        if #list == 2 and list[1] ~= list[2] then
-          local ax, ay = away(list[1], ends[id][1])
-          local bx, by = away(list[2], ends[id][2])
-          if not ax or not bx or ax * bx + ay * by < -.5 then
-            for n = 1, 2 do
-              local a, b = list[n], list[3 - n]
-              carriesOn[a] = carriesOn[a] or {}
-              carriesOn[a][b] = true
-            end
-          end
-        end
-      end
-    end
+    local carriesOn = ROADS.carriesOn(strips)
     local function joined(own, other)
       if own.members then
         for member in pairs(own.members) do
