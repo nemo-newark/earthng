@@ -397,7 +397,7 @@ local function gcPace(ms, where, job)
   end
 end
 
--- The VM's timeline against GE Lua's (queuedAt: os.clock when GE Lua queued the tick; both states
+-- The VM's timeline against GE Lua's (queuedAt: os.clockhp when GE Lua queued the tick; both states
 -- read the same wall clock): how late a tick starts, how late it ends, and whether the heap fell
 -- between two ticks (a collection outside the slice: the engine's own step of this VM).
 -- bins: start <1, 3, 6, 10, 20, over ms; end <5, 10, 15, 20, 30, over ms

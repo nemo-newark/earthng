@@ -392,7 +392,7 @@ function M.update(landing, need, noTick)
           local what, at, rest = tostring(part.a):match('^(%S+) ([%d%.]+) ?(.*)$')
           if what then
             local now = M.now and M.now() or 0
-            list[#list + 1] = string.format('%.2f w%d %s %s', now - (os.clock() - tonumber(at)), part.worker, what, rest)
+            list[#list + 1] = string.format('%.2f w%d %s %s', now - ((os.clockhp or os.clock)() - tonumber(at)), part.worker, what, rest)
           end
         end
       elseif part.id == 0 and part.kind == 'reloaded' then
@@ -460,7 +460,7 @@ function M.update(landing, need, noTick)
             end
             -- the big falls on the level's clock ('s of the level/ms since the tick before/MB'):
             -- against the ledger's frames of PhysicsAndVLUA (world.lua)
-            local now, wall = M.now and M.now() or 0, os.clock()
+            local now, wall = M.now and M.now() or 0, (os.clockhp or os.clock)()
             stats.bigAt = stats.bigAt or {}
             for at, before, mb in tostring(d.big or ''):gmatch('([%d%.]+)/([%d%.]+)/(%d+)') do
               if #stats.bigAt < 80 then
@@ -593,9 +593,9 @@ function M.tick(landing, need, boostMs)
   end
   local boost = 0
   if not landing and boostMs and boostMs > 0 then boost = math.min(M.BOOST_MAX, boostMs * M.BOOST) end
-  -- (the second argument: the wall clock it was queued at, os.clock in both states; the worker
+  -- (the second argument: the wall clock it was queued at, os.clockhp in both states; the worker
   -- times its start and end against it, research/perf)
-  local tick = string.format('if e2rTileWorker then e2rTileWorker.tick(%.1f, %.4f) end', slice + boost, os.clock())
+  local tick = string.format('if e2rTileWorker then e2rTileWorker.tick(%.1f, %.4f) end', slice + boost, (os.clockhp or os.clock)())
   -- (M.sliced, M.boosted: the ms of building asked of the pool this frame, for the world's ledger)
   M.sliced, M.boosted = 0, 0
   -- (an idle VM is looked at every PEEK frames: tileworker.lua peek, research/perf)

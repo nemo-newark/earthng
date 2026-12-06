@@ -1426,7 +1426,7 @@ function M.update(p, source, holeR, track, enabled, dropR, built, cellT)
     stats.revealMax = max(stats.revealMax or 0, tr:stop())
     M.changed = true
     staged = nil
-    M.batchAt = os.clock()
+    M.batchAt = (os.clockhp or os.clock)()
     for L, built in pairs(done.out) do
       if type(L) == 'number' then
         LV[L] = done.plan[L]
@@ -1451,7 +1451,7 @@ function M.update(p, source, holeR, track, enabled, dropR, built, cellT)
     local o, old = P[L], LV[L]
     -- M.stale (world.lua): ground held for the hole in sight has no ground of its own left under it
     -- M.refresh (world.lua, screenshot mode): the far tiles along the camera's look are in
-    local stale = M.stale and os.clock() - (M.batchAt or -1e9) >= FAR.STALE_GAP
+    local stale = M.stale and (os.clockhp or os.clock)() - (M.batchAt or -1e9) >= FAR.STALE_GAP
     if not old or old.cx ~= o.cx or old.cy ~= o.cy or (L == 0 and (stale or M.refresh or (old.circle[1] - p.x) ^ 2 + (old.circle[2] - p.y) ^ 2 > FAR.DRIFT ^ 2
         or abs(old.circle[3] - holeR) > 200 or abs((old.circle[4] or old.circle[3]) - dropR) > 200)) then
       from = L
