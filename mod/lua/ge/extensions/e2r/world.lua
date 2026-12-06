@@ -1701,6 +1701,14 @@ local function buryGroup(name)
   table.insert(S.graves, g)
 end
 
+-- The groups waiting in S.graves are scene objects: a level's end deletes them with everything
+-- else. Kept, the next level's digGraves called getCount on a deleted group every frame ("an
+-- object that no longer exists"), and the error cut each frame's update short, so the car of a
+-- landing after a level reload (the proving ground, then Wisconsin) never came.
+function LIMIT.forgetGraves()
+  S.graves = nil
+end
+
 local function digGraves(budget)
   local graves = S.graves
   if not graves or #graves == 0 then return end
@@ -7931,6 +7939,7 @@ function M.onClientEndMission()
   S.stream, S.co, S.job, S.landing, S.state = nil, nil, nil, nil, 'off'
   S.tiles, S.far, S.horizon, S.queue, S.nav, S.navPending, S.navLights = {}, {}, {}, {}, {}, {}, {}
   S.staging = nil   -- (tiles standing for the ones built again: their objects went with the level)
+  LIMIT.forgetGraves()
   S.walks, S.walkAt, S.spotsAt = {}, nil, nil
   S.signalDirty, S.signalAt = nil, nil
   M.walkersLost()   -- the walkers' shapes and bodies went with the level; the count asked stays
