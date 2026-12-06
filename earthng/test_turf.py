@@ -464,11 +464,23 @@ class GroundBlockTests(unittest.TestCase):
         # the south edge is open for both: faded there too
         self.assertAlmostEqual(out.z(40, 20), 100 - sink, delta=.003)
 
-    def test_a_tunnel_mouth_is_no_ground(self):
+    def test_a_tunnel_mouth_is_the_engines_hole(self):
+        # (a hole left unwritten lay at the block's base: a pit 30 m deep whose walls crossed the
+        # tunnel's lane, Mitchell Interchange 42.9624, -87.9359)
         self.turf.takeGround('a', self.grid(40, 40, 40, 100.0, hole=(10, 10)))
         out = self.gather()
-        self.assertIsNone(out.z(30, 30))
+        self.assertEqual(out.l(30, 30), self.turf.HOLE_LAYER)
+        self.assertAlmostEqual(out.z(30, 30), 100.0 - self.turf.SINK, delta=.003)
+        self.assertNotEqual(out.l(31, 30), self.turf.HOLE_LAYER)
         self.assertIsNotNone(out.z(31, 30))
+
+    def test_a_hole_where_another_tile_has_ground_stays_ground(self):
+        # two tiles share their edge row: one's hole there is the other's ground
+        self.turf.takeGround('a', self.grid(40, 40, 40, 100.0, hole=(20, 10)))
+        self.turf.takeGround('b', self.grid(80, 40, 40, 100.0))
+        out = self.gather()
+        self.assertNotEqual(out.l(40, 30), self.turf.HOLE_LAYER)
+        self.assertAlmostEqual(out.z(40, 30), 100.0 - self.turf.SINK, delta=.003)
 
     @staticmethod
     def due(r):

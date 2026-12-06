@@ -739,6 +739,28 @@ local function filled(count, fill, pause, slot)
   return t
 end
 
+-- A grid's hole (generator.lua VEG.groundGridSample: a tunnel's mouth) is the engine's own hole:
+-- layer HOLE_LAYER, which the engine reads as no square to the north-east of the sample, drawn or
+-- solid (terrainlab/tools/earthng_ground.py writes its .ter files so). A hole was a sample left
+-- unwritten, and M.rows put that at the block's base, M.DEEP m and more under its lowest land: a
+-- pit, and the squares round it its walls, through the tunnel's lane where the ground lay on its
+-- roof (Mitchell Interchange, 42.9624, -87.9359). The sample keeps the grid's height, the height
+-- of the squares to its south and west that meet it. holes: (index, height) pairs; a sample that
+-- another tile holds as ground stays ground.
+M.HOLES, M.HOLE_LAYER = true, 255
+function M.cutHoles(zs, layers, holes, BIG, low, high)
+  for k = 1, #holes, 2 do
+    local b, z = holes[k], holes[k + 1]
+    if zs[b] >= BIG or layers[b] == M.HOLE_LAYER then
+      if zs[b] >= BIG or z < zs[b] then zs[b] = z end
+      layers[b] = M.HOLE_LAYER
+      if z < low then low = z end
+      if z > high then high = z end
+    end
+  end
+  return low, high
+end
+
 -- Pure: the block at (x0, y0) from the grids that lie wholly in it. Returns what M.gather does,
 -- and the tiles held ({key = grid}); nil when no grid lies in it.
 function M.gatherGround(x0, y0, pause, keep)
@@ -757,7 +779,7 @@ function M.gatherGround(x0, y0, pause, keep)
   local zs, layers = filled(N * N, BIG, pause, 'z'), filled(N * N, 0, pause, 'l')
   local low, high, squares = BIG, -BIG, 0
   local fadeN = max(1, floor(M.FADE / SQ + .5))
-  local skirts = {}
+  local skirts, holes = {}, {}
   for _, g in pairs(held) do
     local H, L = g.heights, g.layers
     local R = type(g.relief8) == 'string' and #g.relief8 == g.n * g.n and g.relief8 or nil
@@ -799,6 +821,9 @@ function M.gatherGround(x0, y0, pause, keep)
           if z > high then high = z end
           layers[b] = lut[code] or 0
           squares = squares + 1
+        elseif M.HOLES then
+          holes[#holes + 1] = row + ix + 1
+          holes[#holes + 1] = g.base + (byte(H, 2 * k + 1) + byte(H, 2 * k + 2) * 256) * scale - M.SINK
         end
       end
       if pause then pause() end
@@ -824,6 +849,7 @@ function M.gatherGround(x0, y0, pause, keep)
     if NE then skirt(last, last, 1, 1) end
   end
   if squares == 0 then return nil end
+  low, high = M.cutHoles(zs, layers, holes, BIG, low, high)
   -- (a skirt only where no tile has a sample: one held tile's edge row is another's ground)
   for k = 1, #skirts, 2 do
     local b, z = skirts[k], skirts[k + 1]
@@ -1366,6 +1392,12 @@ end
 -- A sample's layer on the block: by its grid square, or (an engine without the grid call) by its
 -- place in the world
 local function setLayer(tb, x, y, idx)
+  -- (an engine that takes no hole by the call keeps the square: the next whole write cuts it)
+  if idx == M.HOLE_LAYER then
+    local ok = pcall(tb.setMaterialIdx, tb, x, y, idx)
+    if not ok then stats.holeRefused = (stats.holeRefused or 0) + 1 end
+    return
+  end
   if M.layerByGrid ~= false then
     local ok = pcall(tb.setMaterialIdx, tb, x, y, idx)
     if ok then M.layerByGrid = true; return end

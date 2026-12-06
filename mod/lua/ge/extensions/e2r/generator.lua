@@ -14494,8 +14494,15 @@ function VEG.gridOverTube(o, x, y)
   if mouth then
     -- (the engine leaves out the square whose south-west corner is a hole: the square's own
     -- middle, grown by half its diagonal, against the tube's plan)
+    -- A hole keeps a height: the drawn squares that meet it reach it. In the tube's plan that is
+    -- the roof's, the ground over it; outside, in the cut before the portal, the ground's own
+    -- under the road ('cut': VEG.groundGridSample gives it): one at the roof's there stood a
+    -- square 4.6 m over I-43's lane before the portal (42.9626, -87.9353).
     local half = VEG.GRID.step / 2
-    if o.roof(x + half, y + half, half * 1.42) then return roof + spec.cover, true, true, own end
+    if o.roof(x + half, y + half, half * 1.42) then
+      if own then return roof + spec.cover, true, true, own end
+      return nil, 'cut', true, own
+    end
     return nil, false, true, own
   end
   return roof + spec.cover, false, false, own
@@ -14536,11 +14543,10 @@ function VEG.groundGridSample(o, R, x, y, k)
   -- (o.heightIsGround: the raster's height is o.ground's wherever it has one, at this very x, y:
   -- VEG.groundGrid's x is groundRasters' for this k, and nothing presses the ground in between)
   local z = o.heightIsGround and R.hz[k] == 1 and R.z[k] or o.ground(x, y)
-  local roof, mouth, own
+  local roof, mouth, own, hole
   if o.tube then
-    local hole
     roof, hole, mouth, own = VEG.gridOverTube(o, x, y)
-    if hole then return roof or z, GR.hole, 0 end
+    if hole == true then return roof or z, GR.hole, 0 end
   end
   -- (the lawn first, the normal after it: the normal's numbers live in this frame through
   -- groundLawn were more than the 16 XMM registers at its exits, and the side traces there
@@ -14600,6 +14606,7 @@ function VEG.groundGridSample(o, R, x, y, k)
   -- roads on the ground have the last word)
   if roof then z = math.max(z, roof) end
   z = VEG.gridUnderRoad(o, x, y, z, own and roof, mouth)
+  if hole == 'cut' then return z, GR.hole, 0 end
   local rel = 0
   if flag then
     if side and side < V.band and (flag == 0 or flag == 16) then flag = V.flag end
