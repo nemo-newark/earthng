@@ -819,6 +819,26 @@ class GeneratorTests(unittest.TestCase):
         road, walls = self.build([{'roads': [bridge('s', 0, 300, 250), bridge('n', 20, 280, 262)]}])[:2]
         self.assertIsNotNone(self.surface_at(list(self.triangles(walls, 'e2rf_fence_wall')), 150, 256))
 
+    def test_a_deck_s_sideways_end_stub_turns_neither_its_end_nor_its_parapet(self):
+        # I-94 over Hawley Road, Milwaukee (43.0305, -87.9865): the two carriageways' bridges end a
+        # metre apart, and the longer one ends in a stub 10 cm long turned sideways. The end sample
+        # found no mate beside it and took its direction from the stub: the deck's outer edge cut
+        # in across the mate's lanes, and its parapet with it, a railing across the motorway.
+        def bridge(name, x0, x1, y, stub=False):
+            points = line(x0, y, x1, y, 20)
+            if stub:
+                points.append([x1, y + .1, 20])
+            return {'id': name, 'nodes': [name + 'a', name + 'b'], 'width': 14.6,
+                    'tags': {'highway': 'motorway', 'oneway': 'yes', 'bridge': 'yes', 'layer': '1', 'sidewalk': 'no'},
+                    'points': points}
+
+        walls = list(self.triangles(self.build([{'roads': [bridge('n', 0, 48, 263, stub=True),
+                                                           bridge('s', 1, 47, 250)]}])[1], 'e2rf_fence_wall'))
+        tops = [t for t in walls if all(abs(p[2] - 20.55) < .05 for p in t)]       # the kerb walls' tops
+        self.assertTrue(tops)
+        # kerb walls on the two outer lines only (y 242.7 and 270.3), none across the lanes between
+        self.assertFalse([t for t in tops if any(244 < p[1] < 269 for p in t)], tops)
+
     def test_a_bridge_line_loses_a_spike_and_keeps_a_bend(self):
         pts = line(0, 250, 400, 250, 20)
         for p in pts:

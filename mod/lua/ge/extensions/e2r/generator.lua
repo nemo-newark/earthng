@@ -18954,6 +18954,40 @@ function ROADS.spreadTwins(roads, changed, sources, placeKey, pause)
   end
 end
 
+-- A deck that ends in a stub a few cm long turned sideways (I-94 over Hawley Road, Milwaukee,
+-- 43.0305, -87.9865: 10 cm, square to the deck) turned its end with it, and the end's parapet ran
+-- across the lanes. The point before such a stub goes: the end point, the abutment the approach
+-- shares, stays where it is, and the last segment runs to it in the deck's own direction.
+-- m: a liftDecks deck ({points, base}); dist is rebuilt by smoothPlan after.
+ROADS.STUB = {length = .5, turn = 45}
+function ROADS.dropEndStubs(m)
+  local pts, base = m.points, m.base
+  local straight = math.cos(math.rad(ROADS.STUB.turn))
+  local function turned(a, b, c)
+    local ux, uy, vx, vy = b[1] - a[1], b[2] - a[2], c[1] - b[1], c[2] - b[2]
+    local lu, lv = math.sqrt(ux * ux + uy * uy), math.sqrt(vx * vx + vy * vy)
+    return lv < ROADS.STUB.length and lu > EPS and lv > EPS and (ux * vx + uy * vy) / (lu * lv) < straight
+  end
+  local dropped = false
+  if #pts >= 3 and turned(pts[#pts - 2], pts[#pts - 1], pts[#pts]) then
+    table.remove(pts, #pts - 1)
+    if base then table.remove(base, #pts) end
+    dropped = true
+  end
+  if #pts >= 3 and turned(pts[3], pts[2], pts[1]) then
+    table.remove(pts, 2)
+    if base then table.remove(base, 2) end
+    dropped = true
+  end
+  if dropped then
+    local dist = {0}
+    for i = 2, #pts do
+      dist[i] = dist[i - 1] + math.sqrt((pts[i][1] - pts[i - 1][1]) ^ 2 + (pts[i][2] - pts[i - 1][2]) ^ 2)
+    end
+    m.dist = dist
+  end
+end
+
 local function liftDecks(roads, pause, realStyle)
   local bridges, spans = false, false
   for _, road in ipairs(roads or {}) do
@@ -19033,7 +19067,10 @@ local function liftDecks(roads, pause, realStyle)
     m.dist = dist
   end
   for _, m in ipairs(meta) do
-    if m.level > 0 then smoothPlan(m) end
+    if m.level > 0 then
+      ROADS.dropEndStubs(m)
+      smoothPlan(m)
+    end
   end
   local function shares(a, b)
     for id in pairs(a.nodes) do
