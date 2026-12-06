@@ -2551,7 +2551,71 @@ function ROADS.bore(strips)
       end
     end
     return cut and pieces or nil
-  end, within
+  end, within, ROADS.tubeRoofOf(strips, volumes, bins, BIN)
+end
+
+-- The engine ground (options.groundBlock) over a tube. The block is a grid of 2 m squares; it
+-- cannot be cut along a tube's wall as the lattice is (ROADS.bore's cut), so VEG.groundGridSample
+-- made every sample in a tube a hole. Over a shallow tunnel that opened the whole roof (the
+-- Mitchell Interchange, Milwaukee, 42.962, -87.935: 122 m of I-41's tube in the open), and the
+-- squares at the hole's edge, one corner in the hole's rim and one outside, ran down through the
+-- tube (the ground 0.23 m over I-43's lane). ROADS.tubeRoofOf(strips, volumes, bins, BIN) gives
+-- roof(x, y, pad): the highest outside of a roof whose plan, grown by pad m, holds (x, y), and
+-- whether (x, y) is at a mouth (within TUBE_COVER.mouth m of a tube's open end, along the road).
+-- VEG.gridOverTube lays the ground on the roof there instead of opening it; a mouth keeps its hole.
+ROADS.TUBE_COVER = {cover = .05, mouth = 4, join = 1, pad = 3}
+function ROADS.tubeRoofOf(strips, volumes, bins, BIN)
+  local spec, portal = ROADS.TUBE_COVER, ROADS.portal
+  -- a tunnel strip's ends; one that meets another tunnel strip's end (the same tube in the next
+  -- cell's copy, or the next way) is no mouth
+  local ends = {}
+  for _, strip in ipairs(strips or NONE) do
+    local pts = strip.points
+    if ROADS.tunnel(strip.tags or NONE) and strip.edge and pts and #pts >= 2 then
+      local half = (strip.hw or 4) + portal.side + portal.shell
+      for _, e in ipairs({{pts[1], pts[2]}, {pts[#pts], pts[#pts - 1]}}) do
+        local p, q = e[1], e[2]
+        local dx, dy = q[1] - p[1], q[2] - p[2]
+        local len = math.sqrt(dx * dx + dy * dy)
+        if len > EPS then ends[#ends + 1] = {p[1], p[2], dx / len, dy / len, half} end
+      end
+    end
+  end
+  local mouths = {}
+  for k, p in ipairs(ends) do
+    local joined = false
+    for m, q in ipairs(ends) do
+      if m ~= k and (p[1] - q[1]) ^ 2 + (p[2] - q[2]) ^ 2 < spec.join ^ 2 then joined = true break end
+    end
+    if not joined then mouths[#mouths + 1] = p end
+  end
+  return function(x, y, pad)
+    local best
+    for bx = math.floor((x - pad) / BIN), math.floor((x + pad) / BIN) do
+      for by = math.floor((y - pad) / BIN), math.floor((y + pad) / BIN) do
+        for _, v in ipairs(bins[(bx + 32768) * 65536 + by + 32768] or NONE) do
+          if x + pad >= v.x0 and x - pad <= v.x1 and y + pad >= v.y0 and y - pad <= v.y1 then
+            local inside = true
+            for n = 3, #v.planes do
+              local plane = v.planes[n]
+              if plane[1] * x + plane[2] * y + plane[4] < -pad * math.sqrt(plane[1] ^ 2 + plane[2] ^ 2) then inside = false break end
+            end
+            if inside then
+              local top = v.gx * x + v.gy * y + v.offset + v.high
+              if not best or top > best then best = top end
+            end
+          end
+        end
+      end
+    end
+    if not best then return nil end
+    for _, m in ipairs(mouths) do
+      local ex, ey = x - m[1], y - m[2]
+      local along, side = ex * m[3] + ey * m[4], math.abs(ex * m[4] - ey * m[3])
+      if along > -pad and along < spec.mouth and side < m[5] + pad then return best, true end
+    end
+    return best, false
+  end
 end
 -- cut for a collector: everything but what a road is made of (ROADS.BORE.keep), or, with
 -- `only` (a set of kinds), those kinds alone
@@ -14130,12 +14194,72 @@ end
 -- One sample: its height, its layer's code and the relief in the height. k: its index in the
 -- rasters (VEG.groundGrid): R.z the lattice's ground (false off the DEM), R.asphalt m to the drawn
 -- asphalt, R.road m past the edge of a road or path at grade, R.track m past a track's.
+-- A sample over a tube (VEG.groundGridSample): the height the ground may not lie under there (the
+-- tube's roof, ROADS.tubeRoofOf; nil off every tube), whether the block has a hole, and whether the
+-- sample is at a mouth. Off a mouth the ground lies on the roof where it would be lower, and so do
+-- the samples beside a tube (TUBE_COVER.pad m), so no square runs from the roof down through the
+-- tube. Where a square meets a tube's plan at its mouth (TUBE_COVER.mouth m in) the block has a hole, held at the
+-- roof's height so the squares round it do not slope into the tube either; the road walks in
+-- there, under the portal's head wall. Before and beside a mouth the ground is as it was, and no
+-- higher than the road (VEG.gridUnderRoad). The fourth value: the sample is in the tube's own plan
+-- (not only within pad of it), where the roof outranks a road beside the tube.
+function VEG.gridOverTube(o, x, y)
+  local spec = ROADS.TUBE_COVER
+  local roof, mouth = nil, false
+  if o.roof then roof, mouth = o.roof(x, y, spec.pad) end
+  if not roof then return nil, o.tube(x, y, o.raw(x, y)), false, false end
+  local own = o.roof(x, y, 0) ~= nil
+  if mouth then
+    -- (the engine leaves out the square whose south-west corner is a hole: the square's own
+    -- middle, grown by half its diagonal, against the tube's plan)
+    local half = VEG.GRID.step / 2
+    if o.roof(x + half, y + half, half * 1.42) then return roof + spec.cover, true, true, own end
+    return nil, false, true, own
+  end
+  return roof + spec.cover, false, false, own
+end
+-- A sample's height (VEG.groundGridSample) no higher than a road on the ground within its half
+-- width and UNDER_ROAD m: a square is 2 m, so one with a corner over a road's surface reached it
+-- from any sample within the square's diagonal. The block took the ground's own height there and
+-- the verge's seat pulls a sample to the nearest road's edge: where two roads lie side by side at
+-- two heights (I-94 east of the Mitchell Interchange, 42.950, -87.935, and a ramp 1.5 m over it)
+-- the block stood 0.54 m over the lower one's lane. A road on the ground or a deck (US 45's ramp
+-- bridge 3.5 m under I-41 beside it, 42.9666, -88.0383: the block 2.9 m over its lanes); no tube,
+-- no track. Over a tube's roof in its own plan (VEG.gridOverTube's), only a road over the roof
+-- counts: the road that leaves the tube at its mouth reached back over it and pulled the ground
+-- into the tube; beside a tube the road wins (I-43 by a ramp's tube, 43.0394, -87.9254). At a
+-- mouth (VEG.gridOverTube's third value) the tunnel's own road counts too: the open cut before the
+-- portal had the ground 2.4 m over I-41's lane (42.9605, -87.9341).
+VEG.UNDER_ROAD = 2.9
+function VEG.gridUnderRoad(o, x, y, z, roof, mouth)
+  local bins = o.segmentBins
+  if not bins then return z end
+  local lift = o.roadLift or 0
+  for _, s in ipairs(bins[(math.floor(x / 50) + 32768) * 65536 + math.floor(y / 50) + 32768] or NONE) do
+    if not s.road.track and (not s.waterTunnel or mouth) then
+      local a, b = s.a, s.b
+      local t = math.max(0, math.min(1, ((x - a[1]) * s.dx + (y - a[2]) * s.dy) / math.max(EPS, s.len2)))
+      local ex, ey = x - a[1] - t * s.dx, y - a[2] - t * s.dy
+      local r = s.width / 2 + VEG.UNDER_ROAD
+      if ex * ex + ey * ey < r * r then
+        local h = (a[3] or z) + t * ((b[3] or z) - (a[3] or z)) + lift
+        if h < z and not (roof and h < roof - 1) then z = h end
+      end
+    end
+  end
+  return z
+end
 function VEG.groundGridSample(o, R, x, y, k)
   local G, V, F, GR = VEG.groundBlock, VEG.verge, VEG.fine, VEG.GRID
   -- (o.heightIsGround: the raster's height is o.ground's wherever it has one, at this very x, y:
   -- VEG.groundGrid's x is groundRasters' for this k, and nothing presses the ground in between)
   local z = o.heightIsGround and R.hz[k] == 1 and R.z[k] or o.ground(x, y)
-  if o.tube and o.tube(x, y, o.raw(x, y)) then return z, GR.hole, 0 end
+  local roof, mouth, own
+  if o.tube then
+    local hole
+    roof, hole, mouth, own = VEG.gridOverTube(o, x, y)
+    if hole then return roof or z, GR.hole, 0 end
+  end
   -- (the lawn first, the normal after it: the normal's numbers live in this frame through
   -- groundLawn were more than the 16 XMM registers at its exits, and the side traces there
   -- never compiled, abort 34, AGENTS.md)
@@ -14190,6 +14314,10 @@ function VEG.groundGridSample(o, R, x, y, k)
     flag = nil
   end
   if flag and asphalt <= 0 then flag = nil end
+  -- (after the verge's seat, which pulls a sample to the nearest road edge: a tube's roof and the
+  -- roads on the ground have the last word)
+  if roof then z = math.max(z, roof) end
+  z = VEG.gridUnderRoad(o, x, y, z, own and roof, mouth)
   local rel = 0
   if flag then
     if side and side < V.band and (flag == 0 or flag == 16) then flag = V.flag end
@@ -19713,7 +19841,7 @@ local function build(cells, i, j, options)
   end
   -- a tunnel that is an arch through a house, or level with the ground, is a ground road
   ROADS.span.open(lists.roads, lists.buildings, terrain)
-  ROADS.tubeAt = nil
+  ROADS.tubeAt, ROADS.tubeRoof = nil, nil
   -- Old country packs store bridge profiles with about a metre under the soffit. Raise those
   -- decks, and the roads that run up to them, before any mesh or junction reads the points.
   do
@@ -21495,8 +21623,8 @@ local function build(cells, i, j, options)
     -- the land is cut out of the tubes: what is drawn from here on (the ground's lattice, the
     -- verges, the covers and the collision's ground)
     do
-      local cut, within = ROADS.bore(strips)
-      ROADS.tubeAt = within
+      local cut, within, roof = ROADS.bore(strips)
+      ROADS.tubeAt, ROADS.tubeRoof = within, roof
       if cut then
         roads.hooks.bore, roads.verges.hooks.bore = ROADS.boreKinds(cut), ROADS.boreKinds(cut)
         roadDecor.hooks.bore = ROADS.boreKinds(cut, ROADS.wing.decals)
@@ -23083,6 +23211,7 @@ local function build(cells, i, j, options)
     tune.grid = VEG.groundGrid({ground = ground, height = heightAt, heightIsGround = true, raw = rawHeight, step = step,
       coverAt = coverAt,
       bio = bio, options = options, surfaceKind = surfaceKind, natural = NATURAL_GROUND, tube = ROADS.tubeAt,
+      roof = ROADS.tubeRoof, segmentBins = segmentBins, roadLift = lift,
       onAsphalt = function(x, y) return ROADS.onAsphaltIn(asphaltBins, x, y) end, asphaltPieces = asphalt, segments = segments,
       edges = options.turf and VEG.roadEdges(strips, rect, tune, pause) or nil, fine = tune.fine, seat = tune.seat ~= 0,
       sea = sea}, rect, pause)
