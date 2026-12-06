@@ -53,6 +53,22 @@ ID = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,94}[a-z0-9])?\Z')
 SOURCE_ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,95}\Z')
 
 
+
+# A skywalk (building=bridge) over a street hangs no lower than SKYWALK_CLEAR m: one level up
+# (building:min_level=1, 3 m) put its underside 2.5 m over the lanes of Milwaukee's streets (State
+# Street at the MATC, 43.0444, -87.9197; 12th Street at Aurora Sinai, 43.0425, -87.9274).
+SKYWALK_CLEAR, SKYWALK_DEPTH = 5.0, 3.0
+
+
+def skywalk_clearance(tags, height, lifted):
+    """(height, min height) of a building, a skywalk's lifted to SKYWALK_CLEAR and at least
+    SKYWALK_DEPTH tall (the comment by SKYWALK_CLEAR); any other building's as given."""
+    if tags.get('building') != 'bridge' or lifted <= 0:
+        return height, lifted
+    lifted = max(lifted, SKYWALK_CLEAR)
+    return max(height, lifted + SKYWALK_DEPTH), lifted
+
+
 def _identifier(value, label):
     if not isinstance(value, str) or not ID.fullmatch(value):
         raise ValueError(f'{label} must use lowercase letters, digits or hyphens')
@@ -248,8 +264,10 @@ def compile_cell(store, rect, include=None):
             if kind == 'building':
                 height = max(2.5, min(850., sources.number(tags.get('height'),
                              sources.number(tags.get('building:levels'), 3) * 3)))
-                feature.update(height=height, minHeight=max(0., sources.number(tags.get('min_height'),
-                               sources.number(tags.get('building:min_level'), 0.) * 3)))
+                lifted = max(0., sources.number(tags.get('min_height'),
+                             sources.number(tags.get('building:min_level'), 0.) * 3))
+                height, lifted = skywalk_clearance(tags, height, lifted)
+                feature.update(height=height, minHeight=lifted)
                 cell['buildings'].append(feature)
             else:
                 cell['areas'].append(feature)
