@@ -113,6 +113,17 @@ class GeneratorTests(unittest.TestCase):
         options['tune'] = {'lanes': 0, 'crown': 0, 'ruts': 0, **(options.get('tune') or {})}
         return self.generator.build(self.table(cells), i, j, self.table(options))
 
+    def test_an_approach_rail_stops_off_another_roads_lanes(self):
+        # 1.12, the Stadium Interchange (43.0325, -87.9739): an approach's rail ran into the lanes
+        # of the freeway beside it
+        own = self.table({'points': [[0, 0, 10], [40, 0, 10]], 'hw': 4})
+        other = self.table({'points': [[20, -1, 10], [40, -1, 10]], 'hw': 7})
+        below = self.table({'points': [[0, 6, 2], [40, 6, 2]], 'hw': 7})
+        path = self.table([[x, 4.5, 10] for x in range(0, 41, 5)])
+        runs = self.generator.railOffRoads(path, self.table([own, other, below]), own)
+        runs = [[p[1] for p in run.values()] for run in runs.values()]
+        self.assertEqual(runs, [[0, 5, 10, 15]], 'off where the freeway lies at its height; the road 8 m under is no matter')
+
     def test_road_centre_clears_conflicting_buildings_only(self):
         collect = self.lua.execute('''
           for i = 1, 200 do

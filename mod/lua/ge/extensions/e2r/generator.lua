@@ -4112,6 +4112,50 @@ function ROADS.clearPrefix(path, crowded, road, other, clear, step)
   end
   return out, length, false
 end
+-- An approach's guard rail stops where it would stand on another road's carriageway at its own
+-- height: at the Stadium Interchange (Milwaukee, 43.0325, -87.9739) an approach's rail ran 4.8 m
+-- into the lanes of the freeway beside it. ROADS.clearPrefix cuts a rail at the first point a
+-- road crowds it from the bridge's end; a rail that leaves a road's lanes and comes back over
+-- another's further on keeps its runs between them. The runs of path off every other strip
+-- (own: the approach's strip), each of two points or more.
+ROADS.RAIL_OFF = {inside = .3, level = 1.5}
+function ROADS.onOtherRoad(strips, own, x, y, z)
+  local R = ROADS.RAIL_OFF
+  for _, other in ipairs(strips or NONE) do
+    if other ~= own then
+      local ps, hw = other.points or NONE, (other.hw or 0) - R.inside
+      for k = 1, #ps - 1 do
+        local a, b = ps[k], ps[k + 1]
+        if x > math.min(a[1], b[1]) - hw and x < math.max(a[1], b[1]) + hw and y > math.min(a[2], b[2]) - hw and y < math.max(a[2], b[2]) + hw then
+          local dx, dy = b[1] - a[1], b[2] - a[2]
+          local l2 = dx * dx + dy * dy
+          local t = l2 > EPS and math.max(0, math.min(1, ((x - a[1]) * dx + (y - a[2]) * dy) / l2)) or 0
+          local qx, qy = a[1] + dx * t - x, a[2] + dy * t - y
+          if qx * qx + qy * qy < hw * hw then
+            local za = a[3] and b[3] and a[3] + (b[3] - a[3]) * t
+            if not za or not z or math.abs(za - z) < R.level then return true end
+          end
+        end
+      end
+    end
+  end
+  return false
+end
+
+function ROADS.railOffRoads(path, strips, own)
+  local runs, run = {}, {}
+  for _, p in ipairs(path) do
+    if ROADS.onOtherRoad(strips, own, p[1], p[2], p[3]) then
+      if #run >= 2 then runs[#runs + 1] = run end
+      run = {}
+    else
+      run[#run + 1] = p
+    end
+  end
+  if #run >= 2 then runs[#runs + 1] = run end
+  return runs
+end
+
 -- Under the decks: a wall pier every deck.pier.every metres of a bridge (none where a road
 -- passes under it or the ground is within deck.pier.gap of the soffit), an abutment under each
 -- end that is no other bridge's end, and guard rails on the first rail.approach metres of a
@@ -4256,11 +4300,12 @@ function ROADS.substructure(ctx)
               path = kept
               if cut then drawn = length end
             end
-            if #path >= 2 then
-              ROADS.guardRail({rect = rect, face = face, behind = behind, section = ctx.section}, path)
-            else
-              drawn = 0
+            local runs = #path >= 2 and ROADS.railOffRoads(path, ctx.strips, strip) or NONE
+            for _, run in ipairs(runs) do
+              ROADS.guardRail({rect = rect, face = face, behind = behind, section = ctx.section}, run)
             end
+            -- (the rail meets the bridge only if its first run starts at the bridge's end)
+            if #runs == 0 or runs[1][1] ~= path[1] then drawn = 0 end
             sides[sign] = sides[sign] or {}
             sides[sign][e] = drawn
           end
@@ -26562,6 +26607,7 @@ M.shopStyle = BLD.shopStyle
 M.seamLip = ROADS.seamLip
 M.bore, M.offTubes, M.portals, M.TUBE_STRIP = ROADS.bore, ROADS.offTubes, ROADS.portals, ROADS.TUBE_STRIP
 M.underDeck, M.deckStar = ROADS.underDeck, ROADS.deckStar
+M.railOffRoads = ROADS.railOffRoads
 -- a seated road's parts, for the tests (test_road_seat.py)
 M.VERGE, M.FALL, M.YARD_ROADS = ROADS.VERGE, ROADS.FALL, ROADS.YARD
 -- the lawn beside a road and a far tile's tree cards (earthng/test_ahead.py)
