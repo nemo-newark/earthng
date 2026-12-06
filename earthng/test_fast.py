@@ -575,8 +575,10 @@ class ProfileTests(unittest.TestCase):
             road = [{'xy': [[420, offset], [580, offset]], 'nodes': [21, 22], 'tags': {'highway': 'primary'}, 'width': 8.}]
             prof, _ = fast_profile.solve(deck + road, flat)
             s, h = self.along(deck, prof)
-            over = h[(s >= 420) & (s <= 580)]
-            return over.min() - max(prof[len(deck)][1])
+            # deck over road point by point: on the exact solve both bow up together, and the deck's
+            # lowest point (its ends) and the road's highest (its middle) are not over each other
+            xs = np.arange(420, 581, 5.)
+            return float(np.min(np.interp(xs, s, h) - np.interp(xs - 420, *prof[len(deck)])))
         # under the deck itself (3 m off its line, within its 4.5 m half width): the whole clearance
         self.assertGreaterEqual(lowest_clearance(3), fast_profile.CLEARANCE - .2)
         # beside it, under its overhang only (the other carriageway's road of a dual bridge): not the
@@ -607,12 +609,19 @@ class ProfileTests(unittest.TestCase):
         deck = [{'xy': [[480, 1], [620, 1]], 'nodes': [21, 22], 'tags': {'highway': 'primary', 'bridge': 'yes', 'layer': '1'}, 'width': 12.},
                 {'xy': [[100, 1], [480, 1]], 'nodes': [23, 21], 'tags': {'highway': 'primary'}, 'width': 12.},
                 {'xy': [[620, 1], [900, 1]], 'nodes': [22, 24], 'tags': {'highway': 'primary'}, 'width': 12.}]
+        alone, _ = fast_profile.solve(deck, flat)
         prof, _ = fast_profile.solve(segs + deck, flat)
         s, h = self.along(segs, prof)
-        top = float(np.interp(560, *prof[len(segs)]))
-        # the street stays at street level, its approaches' height (shared, it rose 3 m and the road
-        # dipped 3; dived, it rose 6-8 m)
-        self.assertTrue(99.5 < top < 102, top)
+        # the deck's own profile starts at x = 480: the point over x = 560 is 80 m along it
+        top = float(np.interp(80, *prof[len(segs)]))
+        # the street stays where it stands without the ramp under it (shared, it rose 3 m and the road
+        # dipped 3; dived, it rose 6-8 m; on the old CG solve it sank 2.35 m, which the solve did not
+        # ask for: CG stopped short of the minimum)
+        import native_tool
+        if fast_profile.EXACT and native_tool.kernels() is not None:
+            self.assertAlmostEqual(top, float(np.interp(80, *alone[0])), delta=.3)
+        else:
+            self.assertTrue(99.5 < top < 103, top)      # CG (no native library, as in CI): near street level
         self.assertGreaterEqual(top - float(np.interp(560, s, h)), fast_profile.CLEARANCE - .2, 'the road takes the clearance')
         self.assertLess(top - float(np.interp(560, s, h)), fast_profile.CLEARANCE * 1.5, 'one clearance, not two')
         # before the deck, under the ground, it is a tunnel and dives
