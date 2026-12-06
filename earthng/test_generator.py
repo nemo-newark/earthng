@@ -1491,7 +1491,7 @@ class GeneratorTests(unittest.TestCase):
         self.assertTrue(tops, 'a tube, its floor and its portals')
         self.assertAlmostEqual(max(z for z in tops if z < 20 + 6.5 + .3), 20 + 6.5, delta=.01, msg='as high as its head')
         self.assertTrue([f for f in got.values() if f.material == 'ballast'], 'its floor of its material')
-        cut, within = self.generator.bore(self.lua.table_from([strict(self.generator.TUBE_STRIP)]))
+        cut, within, _ = self.generator.bore(self.lua.table_from([strict(self.generator.TUBE_STRIP)]))
         self.assertIsNotNone(cut)
         self.assertTrue(within(190, 250, 25))
 
@@ -1505,7 +1505,7 @@ class GeneratorTests(unittest.TestCase):
           return {points = pts, hw = 4, tags = {tunnel = 'yes'}, edge = function(k, off, dz)
             return {pts[k][1], pts[k][2] + off, pts[k][3] + (dz or 0)} end}
         end''')()
-        _, within = self.generator.bore(self.lua.table_from([strip]))
+        _, within, _ = self.generator.bore(self.lua.table_from([strip]))
         # the ground rises from 22 m at the mouth to 30 m at x = 190: the roof's top is 25.6
         ground = self.lua.eval('function(x, y) return 22 + (x - 170) * .4 end')
         wall = self.lua.table_from([self.lua.table_from([self.lua.table_from([172, 254, 0]), self.lua.table_from([200, 254, 0])])])
