@@ -77,9 +77,15 @@ class TubeGroundTests(unittest.TestCase):
         self.assertFalse(hole)
         self.assertTrue(own)
         self.assertFalse(self.VEG.gridOverTube(o, 50, 7)[3], 'beside the tube: not its own plan')
+        z, hole, mouth, own = self.VEG.gridOverTube(o, -.5, 0)
+        self.assertEqual(hole, 'cut', 'before the portal, the square across it: a hole')
+        self.assertTrue(mouth and not own)
         z, hole, mouth, own = self.VEG.gridOverTube(o, 1, 0)
-        self.assertTrue(hole and mouth, 'in the tube at its mouth: a hole')
-        self.assertAlmostEqual(z, self.top + self.ROADS.TUBE_COVER.cover, places=3, msg='held at the roof')
+        self.assertFalse(hole, 'in the tube, its square wholly over the roof: drawn')
+        self.assertAlmostEqual(z, self.top + self.ROADS.TUBE_COVER.cover, places=3)
+        z, hole, mouth, own = self.VEG.gridOverTube(o, 1, 6.5)
+        self.assertFalse(hole or mouth or own, 'beside the tube at its mouth: the ground on the roof, its square across the wall drawn')
+        self.assertAlmostEqual(z, self.top + self.ROADS.TUBE_COVER.cover, places=3)
         z, hole, mouth, own = self.VEG.gridOverTube(o, -1.5, 0)
         self.assertEqual(hole, 'cut', 'before the portal, its square meeting the tube: a hole at the ground under the road')
         self.assertIsNone(z)
@@ -120,6 +126,18 @@ class TubeGroundTests(unittest.TestCase):
         self.assertEqual(self.VEG.gridUnderRoad(o, 10, 3, 12.0), 12.0, 'a tunnel road off a mouth: no')
         self.assertAlmostEqual(self.VEG.gridUnderRoad(o, 10, 3, 12.0, None, True), 10.1, places=3, msg='at a mouth: yes')
 
+    def test_a_road_on_into_a_tube_untagged_pulls_no_ground_beside_it(self):
+        # I-43's way before the Mitchell Interchange's tube runs 3.5 m on under its roof
+        # (the tests' bins hold x, y 0-50 only: the tube from 40)
+        z = self.top + self.ROADS.TUBE_COVER.cover
+        into = self.segment(0, 43.5, 10, 10)
+        o = self.options(self.strip(40, 140, 10, 10), segments=(into,))
+        under = self.VEG.gridUnderRoad
+        self.assertEqual(under(o, 42, 17.5, z), z, 'beside the tube, by the road under its roof: the roof stays')
+        self.assertAlmostEqual(under(o, 30, 15, 12.0), 10.1, places=3, msg='before the portal: under the road')
+        end = self.segment(0, 40, 10, 10)                       # the way ends at the portal
+        o = self.options(self.strip(40, 140, 10, 10), segments=(end,))
+        self.assertEqual(under(o, 43, 17.5, z), z, 'beside the tube past the road\'s end: the roof stays')
 
 if __name__ == '__main__':
     unittest.main()
