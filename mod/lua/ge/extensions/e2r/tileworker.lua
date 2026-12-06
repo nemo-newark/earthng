@@ -23,7 +23,10 @@
 -- commands it has taken when it has nothing to run, so GE Lua knows whether that answer is
 -- older than the last command it sent.
 local M = {}
-local clock = os.clock   -- a vehicle VM has no hptimer; os.clock is the wall clock on Windows
+-- a vehicle VM has no hptimer. os.clockhp is the game's wall clock; os.clock is the wall clock only
+-- on Windows: on Linux it is the CPU time of the whole process (every thread of the game), which
+-- ran ahead of the wall several times over and cut each worker's slice to a fraction of what was asked
+local clock = os.clockhp or os.clock
 -- (4.12) The JIT's room in this VM, for an A/B (GC_TUNE.jit, a list for jit.opt.start; none: the
 -- game's). Every vehicle's Lua starts with maxtrace=2000 and maxmcode=4000 KB (lua/vehicle/main.lua),
 -- and a worker running the generator filled that 83 times in a 150 s drive at 69 m/s
@@ -394,7 +397,7 @@ local function gcPace(ms, where, job)
   end
 end
 
--- The VM's timeline against GE Lua's (queuedAt: os.clock when GE Lua queued the tick; both states
+-- The VM's timeline against GE Lua's (queuedAt: os.clockhp when GE Lua queued the tick; both states
 -- read the same wall clock): how late a tick starts, how late it ends, and whether the heap fell
 -- between two ticks (a collection outside the slice: the engine's own step of this VM).
 -- bins: start <1, 3, 6, 10, 20, over ms; end <5, 10, 15, 20, 30, over ms

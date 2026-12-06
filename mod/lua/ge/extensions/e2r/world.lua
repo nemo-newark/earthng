@@ -1893,8 +1893,10 @@ end
 -- TorqueScriptLua.getVar (five a second here: 2651 of them in ten minutes of a test game's log,
 -- research/fast-tiles); 0.39 has only TorqueScriptLua.
 function LIMIT.lodVars()
+  -- (0.40's registry takes the number itself: a string was refused, "expected float, got string",
+  -- five times a second, and the scale never moved)
   local reg = rawget(_G, 'VariableRegistry')
-  if reg and reg.get and reg.set then return reg.get, reg.set end
+  if reg and reg.get and reg.set then return reg.get, function(name, value) return reg.set(name, tonumber(value) or value) end end
   local old = rawget(_G, 'TorqueScriptLua')
   if old and old.getVar and old.setVar then return old.getVar, old.setVar end
 end
@@ -8915,17 +8917,23 @@ function M.onUpdate(dtReal, dtSim)
   -- A frame stuck in Lua (ours or another mod's) for seconds writes its Lua stack to
   -- e2r-hang.txt in the user folder from inside the loop (the LuaJIT profiler samples compiled
   -- code too). Freezes in play were otherwise invisible: the log just stopped.
-  S.frameStamp = os.clock()
+  S.frameStamp = (os.clockhp or os.clock)()
   -- (started once the automation's test file has had its chance to be read: it sets the interval)
   if not S.watchdog and (test or S.now - (S.phaseAt or S.now) > 3) then
     S.watchdog = true
-    local okProfile, profile = pcall(require, 'jit.profile')
+    -- Only on Windows, where LuaJIT's profiler is a timer thread. Elsewhere it is SIGPROF on the
+    -- process's CPU time, delivered to any of the game's hundred threads: on the native Linux
+    -- client (27.11) the game Lua ran in the profiler's hook mode, slowly, and once hung in it
+    -- for good (main thread at 100 % inside the profile callback's dispatch, gdb).
+    local okProfile, profile = false, nil
+    local lj = rawget(_G, 'jit')
+    if lj and lj.os == 'Windows' then okProfile, profile = pcall(require, 'jit.profile') end
     if okProfile and profile then
       local dumps, lastDump = 0, -1
       -- test.sample (automation): where the landing's Lua time goes, by the function on top of
       -- the stack and by its caller, every 5 ms (result.samples; the generator is one 13k-line file)
       profile.start(test and test.sampleDrive and 'i1' or test and test.sample and 'i5' or 'i200', function(thread, samples, vmstate)
-        local now = os.clock()
+        local now = (os.clockhp or os.clock)()
         -- test.sampleDrive (automation): the drive's GE Lua by function, every 1 ms while driving
         -- (result.driveSamples: 'top' the function on top, 'chain' it and three callers by name, each
         -- with the VM's state: I interpreted, N compiled, C a C function, G the collector, J the JIT;
@@ -9342,7 +9350,7 @@ function M.knockState()
   local box = Box3F and Box3F()
   -- the slowest of each game call (result.knockCalls): a stalled step is found by these
   local function slowest(kind, t0)
-    local ms = (os.clock() - t0) * 1000
+    local ms = ((os.clockhp or os.clock)() - t0) * 1000
     if ms > (ks.callMax[kind] or 0) then ks.callMax[kind] = ms end
   end
   -- the item at (x, y, z) of kind shape .. '#knock' leaves the Forest (not one a retiring tile queued)
@@ -9366,9 +9374,9 @@ function M.knockState()
     if not data or not box then return false end
     box.minExtents = vec3(x - .3, y - .3, z - 2)
     box.maxExtents = vec3(x + .3, y + .3, z + 6)
-    local tb = os.clock()
+    local tb = (os.clockhp or os.clock)()
     local ok, items = pcall(data.getItemsBox, data, box)
-    tb = (os.clock() - tb) * 1000
+    tb = ((os.clockhp or os.clock)() - tb) * 1000
     if tb > (ks.callMax.box or 0) then ks.callMax.box, ks.callMax.items = tb, type(items) == 'table' and #items or -1 end
     if not ok or type(items) ~= 'table' then return false end
     local name, q = d:getName(), S.forestQ and S.forestQ[key]
@@ -9377,9 +9385,9 @@ function M.knockState()
       local p = item:getPosition()
       if okD and itemData and itemData:getName() == name and (p.x - x) ^ 2 + (p.y - y) ^ 2 < .0025 then
         if q and q.removing[item:getKey()] then return false end
-        local tr = os.clock()
+        local tr = (os.clockhp or os.clock)()
         local removed = pcall(data.removeItem, data, item)
-        tr = (os.clock() - tr) * 1000
+        tr = ((os.clockhp or os.clock)() - tr) * 1000
         if tr > (ks.callMax.remove or 0) then ks.callMax.remove, ks.callMax.shape = tr, shape end
         if not removed then return false end
         if q then q.live = math.max(0, (q.live or 0) - 1) end
@@ -9417,7 +9425,7 @@ function M.knockState()
     return obj
   end
   function api.drop(obj, shape)
-    local t0 = os.clock()
+    local t0 = (os.clockhp or os.clock)()
     local list = ks.pool[shape]
     if not list then list = {}; ks.pool[shape] = list end
     if #list < 64 then
@@ -9430,7 +9438,7 @@ function M.knockState()
   end
   -- pcall: a debris object deleted from outside (a group emptied) must not stop the step
   function api.place(obj, x, y, z, qx, qy, qz, qw)
-    local t0 = os.clock()
+    local t0 = (os.clockhp or os.clock)()
     pcall(obj.setPosRot, obj, x, y, z, qx, qy, qz, qw)
     slowest('place', t0)
   end
@@ -9440,12 +9448,12 @@ function M.knockState()
     if h and h > -1e6 then return h end
   end
   function api.push(vid, dvx, dvy, dvz)
-    local t0 = os.clock()
+    local t0 = (os.clockhp or os.clock)()
     local o = be:getObjectByID(vid)
     if o then o:applyClusterVelocityScaleAdd(o:getRefNodeId(), 1, dvx, dvy, dvz) end
     slowest('push', t0)
   end
-  function api.clock() return os.clock() * 1000 end
+  function api.clock() return (os.clockhp or os.clock)() * 1000 end
   -- a flier's wall ray: static collision only (buildings, solid Forest items, terrain), two reused
   -- vectors, a number back; the distance, or nil for nothing within len
   local ro, rd = vec3(0, 0, 0), vec3(0, 0, 0)
@@ -9495,9 +9503,9 @@ function M.knockStep()
   local p = focus()
   if not p then return end
   ks.H = ks.H or {}
-  local tg = os.clock()
+  local tg = (os.clockhp or os.clock)()
   local hs = M.pedHit.gameHitters(ks.H, S.walk and S.walk.P or ks.noBodies, ks.boxes, p.x, p.y, ks.slow)
-  local slowest = (os.clock() - tg) * 1000
+  local slowest = ((os.clockhp or os.clock)() - tg) * 1000
   if slowest > (ks.callMax.hitters or 0) then ks.callMax.hitters = slowest end
   local n = ks.H.n or 0
   for i = 1, n do

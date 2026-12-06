@@ -123,7 +123,7 @@ end
 function M.step(view, dt, width, height)
   sync(view)
   -- (a frame time the caller does not know: the clock's own, so the view never stands still)
-  local clock = os.clock()
+  local clock = (os.clockhp or os.clock)()
   if not dt or dt <= 0 then dt = view.stepAt and clock - view.stepAt or 0 end
   view.stepAt = clock
   dt = max(0, min(.1, dt))

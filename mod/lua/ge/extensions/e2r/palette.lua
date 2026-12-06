@@ -431,7 +431,7 @@ M.calm = true
 -- its wall time, the most by phase (S.stats.after) and the last few (S.stats.afterLog)
 local function afterPhase()
   if not S.phase then return end
-  local ms = (os.clock() - S.phaseAt) * 1000
+  local ms = ((os.clockhp or os.clock)() - S.phaseAt) * 1000
   local st = S.stats
   st.after = st.after or {}
   st.after[S.phase] = max(st.after[S.phase] or 0, ms)
@@ -444,7 +444,7 @@ end
 local function stepWork()
   local todo = S.todo
   if not todo then return false end
-  local t0 = os.clock()
+  local t0 = (os.clockhp or os.clock)()
   local phase
   if todo.layers and todo.w <= #todo.layers then
     phase = 'write'
@@ -465,17 +465,17 @@ local function stepWork()
         reloads = reloads + 1
       end
       todo.k = todo.k + 1
-      if reloads >= M.PER_FRAME or (os.clock() - t0) * 1000 >= M.BUDGET_MS then break end
+      if reloads >= M.PER_FRAME or ((os.clockhp or os.clock)() - t0) * 1000 >= M.BUDGET_MS then break end
     end
     if todo.k > #list then S.todo = nil end
   end
-  local ms = (os.clock() - t0) * 1000
+  local ms = ((os.clockhp or os.clock)() - t0) * 1000
   local st = S.stats
   st.ms = st.ms + ms
   st.worstMs = max(st.worstMs, ms)
   st.worst = st.worst or {}
   st.worst[phase] = max(st.worst[phase] or 0, ms)
-  S.phase, S.phaseAt = phase, os.clock()
+  S.phase, S.phaseAt = phase, (os.clockhp or os.clock)()
   return S.todo ~= nil
 end
 
@@ -512,7 +512,7 @@ function M.step(now, x, y, layerNames)
     swapLayers(S.held)
     S.held = nil
     S.stats.heldSwaps = (S.stats.heldSwaps or 0) + 1
-    S.phase, S.phaseAt = 'swap', os.clock()
+    S.phase, S.phaseAt = 'swap', (os.clockhp or os.clock)()
     return true
   end
   if not M.where or (S.at and now - S.at < M.EVERY) then return false end

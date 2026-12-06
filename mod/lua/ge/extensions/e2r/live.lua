@@ -646,7 +646,7 @@ end
 
 function M.note(lat, lon)
   if not M.frame or not M.seq or not finite(lat) or not finite(lon) then return end
-  local now = os.clock()
+  local now = (os.clockhp or os.clock)()
   if M.noted and now - M.noted < 2 then return end
   M.noted = now
   local x, y = M.frame.localPoint(lat, lon)
