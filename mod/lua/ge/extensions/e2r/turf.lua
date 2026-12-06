@@ -748,6 +748,19 @@ end
 -- of the squares to its south and west that meet it. holes: (index, height) pairs; a sample that
 -- another tile holds as ground stays ground.
 M.HOLES, M.HOLE_LAYER = true, 255
+-- Whether a hole came or went between two blocks' layer rows (M.rows). A patch puts a sample's
+-- layer in by setMaterialIdx, and the engine did not open the square so: a tunnel's mouth stayed
+-- shut until the block was written whole again (Mitchell Interchange, in game: shut after a
+-- landing, open after a reload). A block whose holes changed is written whole.
+function M.holesChanged(old, new)
+  if not M.HOLES then return false end
+  local mark = string.char(M.HOLE_LAYER)
+  for y = 1, #new do
+    local a, b = old[y], new[y]
+    if a ~= b and ((a and a:find(mark, 1, true)) or b:find(mark, 1, true)) then return true end
+  end
+  return false
+end
 function M.cutHoles(zs, layers, holes, BIG, low, high)
   for k = 1, #holes, 2 do
     local b, z = holes[k], holes[k + 1]
@@ -1769,7 +1782,7 @@ function M.step(p, now, tune)
     local heights, layers, base, range, squares, kept, holds = (M.GROUND and M.gatherGround or M.gather)(x0, y0, pause, keep)
     local r = {x0 = x0, y0 = y0, heights = heights, layers = layers, base = base, range = range, squares = squares,
       held = holds}
-    if heights and kept then
+    if heights and kept and not M.holesChanged(keep.layers, layers) then
       r.chunks, r.changed = M.diff(keep.heights, keep.layers, heights, layers, pause)
     end
     if heights and old and not r.chunks then
