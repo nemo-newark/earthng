@@ -183,6 +183,37 @@ class SourceTests(unittest.TestCase):
 
 
 class ProfileTests(unittest.TestCase):
+    def test_ramps_split_within_reach_are_kin(self):
+        # 1.12, Howard Avenue over the Lake Parkway (42.9740, -87.8813): a ramp split from another
+        # and 8 m on became a bridge, which stood as a deck over its sibling 4 m away
+        segs = [{'nodes': [1, 2], 'xy': [[0, 11], [0, 3]]},          # 8 m from the split to the bridge
+                {'nodes': [2, 3], 'xy': [[0, 3], [0, -18]]},         # the bridge
+                {'nodes': [1, 4], 'xy': [[0, 11], [-4, 3]]},         # the sibling ramp
+                {'nodes': [5, 6], 'xy': [[0, 300], [0, 200]]},       # a long road
+                {'nodes': [6, 7], 'xy': [[0, 200], [50, 200]]},
+                {'nodes': [5, 8], 'xy': [[0, 300], [-50, 300]]}]
+        kin = fast_profile.near_kin(segs, lambda a, b: bool(set(segs[a]['nodes']) & set(segs[b]['nodes'])))
+        self.assertTrue(kin(1, 2), 'the bridge and its sibling, 8 m from their split')
+        self.assertTrue(kin(0, 1))
+        self.assertFalse(kin(4, 5), 'two roads 100 m apart along the road between them')
+        # counted from the overlap: the sibling's line 8 m from the split is kin, 300 m on it is not
+        segs[2]['xy'] = [[0, 11], [-4, 3], [-4, -300]]
+        self.assertTrue(kin(1, 2, [-4, 3]))
+        self.assertFalse(kin(1, 2, [-4, -290]), 'a ramp crossing far from the split is under the deck')
+
+    def test_a_road_joining_a_bridge_beside_a_deck_is_its_approach(self):
+        # 1.12, the Stadium Interchange (43.0325, -87.9739): an off-ramp's approach began 7 m from
+        # the freeway's bridge, at the ramp's own bridge beside it
+        segs = [{'nodes': [1, 2], 'xy': [[0, 0], [15, 4]]},           # the freeway's bridge
+                {'nodes': [3, 4], 'xy': [[-1, -6], [14, -3]]},        # the ramp's bridge beside it
+                {'nodes': [4, 5], 'xy': [[14, -3], [300, -240]]},     # the ramp's approach
+                {'nodes': [6, 7], 'xy': [[7, 40], [7, 80]]}]          # a road far off, onto a bridge
+        segs.append({'nodes': [7, 8], 'xy': [[7, 80], [7, 90]]})
+        levels = np.array([1, 1, 0, 0, 1])
+        sib = fast_profile.sibling_approach(segs, levels, np.full(5, 9.1 + fast_profile.SIDE_REACH))
+        self.assertTrue(sib(0, 2), 'the ramp beside the deck')
+        self.assertFalse(sib(0, 3), 'its bridge is 76 m from the deck')
+
     @staticmethod
     def chain(xs, tags_at=lambda k: {}):
         """Straight road split into segments at xs (shared nodes 1..n)."""
